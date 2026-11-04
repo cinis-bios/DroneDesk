@@ -1,0 +1,471 @@
+"""Speech synthesis: exactly the configured voice, or nothing.
+
+Two voices exist and the setting names one of them: "piper" (the Piper model alone) or "rvc"
+(Piper speaks, then an RVC model re-voices it, see rvc_client.py). Neither ever stands in for
+the other when something fails; a failure is reported and NORI stays silent.
+
+NORI 1's "wrong voice" came from a fallback chain that quietly swapped in a
+Windows SAPI voice or a cloud voice when the chosen one failed. Here there is
+one backend and one model file from settings. If that model is missing the
+Speaker refuses to start and says so in Russian; it never reaches for
+another voice. (VoiceConfig.allow_fallback exists only to make that refusal
+explicit - setting it changes nothing, because no fallback is implemented.)
+
+The model is loaded once and kept (measured: ~300 ms to synthesise a typical
+reply, vs ~4.2 s when piper.exe reloads the model per utterance), and audio
+starts playing as soon as Piper finishes the first sentence.
+"""
+
+from __future__ import annotations
+
+import logging
+import queue
+import re
+import threading
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from ..config import APP_DIR, VoiceConfig, data_dir
+from .rvc_client import OUT_RATE as RVC_RATE
+from .rvc_client import RvcClient, RvcError
+from .xtts_client import OUT_RATE as XTTS_RATE
+from .xtts_client import XttsClient, XttsError, split_for_voice
+
+log = logging.getLogger("nori.tts")
+
+
+CHARS_PER_SECOND = 14.0  # how fast XTTS-v2 reads Russian, measured: for telling how long a sentence will be
+
+
+class VoiceError(Exception):
+    """Carries a Russian, user-facing message."""
+
+
+def check_voice(config: VoiceConfig, rvc_dir: str | None = None) -> None:
+    """`rvc_dir`: the model folder in use (the active character's); the settings' own folder when not given."""
+    if config.backend not in ("piper", "rvc", "xtts"):
+        raise VoiceError(f"Синтезатор «{config.backend}» не поддерживается. Есть Piper, RVC и XTTS.")
+    model = Path(config.model_path)
+    if not model.is_file():
+        raise VoiceError(f"Голос не найден: {model.name}. Установите голосовую модель (см. README).")
+    if not Path(str(model) + ".json").is_file():
+        raise VoiceError(f"Нет файла настроек голоса: {model.name}.json.")
+    if config.backend == "xtts":
+        if not Path(config.xtts_python).is_file():
+            raise VoiceError("Нет окружения для голосов XTTS (.venv-xtts). См. раздел «Голоса дронов» в README.")
+        if not (Path(config.xtts_model_dir) / "model.pth").is_file():
+            raise VoiceError("Не найдена модель XTTS-v2 (models/xtts/model.pth). См. раздел «Голоса дронов» в README.")
+    if config.backend == "rvc":
+        folder = Path(rvc_dir or config.rvc_model_dir)
+        if not any(folder.glob("*.pth")):
+            raise VoiceError(f"Не найдена модель голоса (.pth) в {folder}.")
+        if not Path(config.rvc_python).is_file():
+            raise VoiceError("Нет окружения для голоса дрона (.venv-rvc). См. раздел «Голоса дронов» в README.")
+        for needed in (folder.parent / "rmvpe.pt", folder.parent / "hubert_base" / "model.safetensors"):
+            if not needed.is_file():
+                raise VoiceError(f"Не хватает файла {needed.name} для голоса дрона (папка models/rvc).")
+
+
+def clean_for_speech(text: str) -> str:
+    """Remove what should never be read aloud: markup, code, links, raw JSON."""
+    text = re.sub(r"```.*?```", " ", text, flags=re.S)
+    text = re.sub(r"https?://\S+", " ", text)
+    text = re.sub(r"[*_#`>\[\]{}|]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+class Speaker:
+    """Owns the voice and the audio output. say() never blocks the caller."""
+
+    def __init__(self, config: VoiceConfig, on_level: Callable[[float], None] | None = None,
+                 on_start: Callable[[], None] | None = None, on_end: Callable[[bool], None] | None = None,
+                 on_problem: Callable[[str], None] | None = None, rvc: RvcClient | None = None) -> None:
+        check_voice(config)
+        self.config = config
+        self.on_problem = on_problem or (lambda _text: None)
+        self._rvc = rvc
+        # The voice of the active character: her model folder and pitch (None: she has no model, so the Piper voice
+        # itself speaks). config.backend stays the user's switch "re-voice with RVC" on or off.
+        self._active_dir: str | None = config.rvc_model_dir
+        self._active_pitch = config.rvc_pitch
+        self._xtts: XttsClient | None = None
+        self._xtts_voice: str | None = None  # the active drone's folder under models/voices; None: she has none, Piper speaks
+        self._xtts_pace = 2.0  # seconds of work per second of speech, measured as she goes (the start is this laptop's figure)
+        self._voice_lock = threading.Lock()
+        self._swaps = 0  # model changes under way: speech waits for all of them
+        self._swap_failed = False
+        self._stream_rate = 0
+        self.on_level = on_level or (lambda _l: None)
+        self.on_start = on_start or (lambda: None)
+        self.on_end = on_end or (lambda _completed: None)
+        self._voice = None
+        self._ready = threading.Event()
+        self._requests: queue.Queue[tuple[int, str]] = queue.Queue(maxsize=32)  # a long answer is many sentences
+        self._generation = 0
+        self._lock = threading.Lock()
+        self._stream = None
+        self._buffer = np.zeros(0, dtype=np.float32)
+        self._buffer_lock = threading.Lock()
+        self._speaking = False
+        self._taking = False  # a phrase has left the queue but is not playing yet (the audio output is opening, a model loading)
+        self.current_text = ""
+        threading.Thread(target=self._worker, name="nori-tts", daemon=True).start()
+
+    # ----------------------------------------------------------- lifecycle
+
+    def load(self) -> None:
+        """Blocking model load + warm-up synthesis (the first synthesis is ~10x slower)."""
+        from piper import PiperVoice
+
+        self._voice = PiperVoice.load(self.config.model_path)
+        list(self._voice.synthesize("Привет."))
+        if self._rvc_wanted():
+            self._start_rvc()
+        if self._xtts_wanted():
+            # Half a minute and more. Meanwhile what is rendered ahead of time plays at once, the rest waits for the model.
+            threading.Thread(target=self._start_xtts_quietly, name="nori-xtts-load", daemon=True).start()
+        self._ready.set()
+        log.info("voice ready: %s (%s) @ %d Hz", Path(self.config.model_path).name,
+                 f"xtts {Path(self._xtts_voice).name}" if self._xtts_wanted() else
+                 f"rvc {Path(self._active_dir).name}" if self._rvc_wanted() else "piper",
+                 XTTS_RATE if self._xtts_wanted() else RVC_RATE if self._rvc_wanted() else self._voice.config.sample_rate)
+
+    def _rvc_wanted(self) -> bool:
+        """Re-voicing is on and the active character has a model."""
+        return self.config.backend == "rvc" and self._active_dir is not None
+
+    def _xtts_wanted(self) -> bool:
+        """XTTS is on and the active character has a voice for it."""
+        return self.config.backend == "xtts" and self._xtts_voice is not None
+
+    def _start_xtts(self) -> None:
+        with self._voice_lock:  # the start of the program and a change of drone may come here together
+            if self._xtts is None:
+                logs = data_dir() / "logs"
+                logs.mkdir(exist_ok=True)
+                self._xtts = XttsClient(self.config.xtts_python, self.config.xtts_model_dir,
+                                        str(APP_DIR / "scripts" / "xtts_worker.py"), self.config.xtts_threads,
+                                        self.config.xtts_temperature, data_dir() / "voice-cache-xtts", logs / "xtts.log")
+            client, voice = self._xtts, self._xtts_voice
+        client.start()
+        if voice:
+            client.load_voice(voice)
+
+    def _start_xtts_quietly(self) -> None:
+        try:
+            self._start_xtts()
+        except XttsError as error:
+            log.error("voice model failed: %s", error)
+            self.on_problem(str(error))
+
+    def _start_rvc(self) -> None:
+        if self._rvc is None:
+            logs = data_dir() / "logs"
+            logs.mkdir(exist_ok=True)
+            self._rvc = RvcClient(self.config.rvc_python, self._active_dir, str(APP_DIR),
+                                  self._active_pitch, self.config.rvc_threads, data_dir() / "voice-cache",
+                                  logs / "rvc.log")
+        self._rvc.start()
+
+    def use_voice(self, folder: str | None, pitch: int = 0, xtts_voice: str | None = None) -> None:
+        """Follow the active character: her RVC model folder (None: no model, the Piper voice itself) and pitch, and her
+        XTTS voice folder.
+
+        Returns at once. Speech queued from now on waits until the new voice is loaded (a few seconds, the converter
+        keeps its libraries); it never comes out in the previous character's voice or in a stand-in."""
+        folder = str(folder) if folder else None
+        xtts_voice = str(xtts_voice) if xtts_voice else None
+        with self._voice_lock:
+            if (folder == self._active_dir and pitch == self._active_pitch and xtts_voice == self._xtts_voice
+                    and not self._swap_failed):
+                return
+            self._active_dir, self._active_pitch, self._xtts_voice = folder, pitch, xtts_voice
+            if folder:
+                self.config.rvc_model_dir, self.config.rvc_pitch = folder, pitch  # the saved settings name the voice in use
+            if self._voice is None or self.config.backend == "piper":
+                return  # nothing loaded yet, or the plain voice is on: the next start or switch-on uses these
+            self._swaps += 1
+            self._ready.clear()
+        self.stop()  # what is being said is in the other voice
+        threading.Thread(target=self._swap_voice, name="nori-voice-swap", daemon=True).start()
+
+    def _swap_voice(self) -> None:
+        try:
+            with self._voice_lock:
+                folder, pitch = self._active_dir, self._active_pitch
+            if self.config.backend == "xtts":
+                check_voice(self.config)
+                if self._xtts_voice is not None:
+                    self._start_xtts()
+                self._swap_failed = False
+            elif folder is not None:
+                check_voice(self.config, folder)
+            if self.config.backend == "xtts":
+                pass
+            elif folder is None:
+                if self._rvc is not None:
+                    self._rvc.close()
+                    self._rvc = None
+            elif self._rvc is None:
+                self._start_rvc()
+            else:
+                self._rvc.load_model(folder, pitch)
+            self._swap_failed = False
+        except (VoiceError, RvcError, XttsError) as error:
+            self._swap_failed = True
+            if self._rvc is not None:
+                self._rvc.close()
+                self._rvc = None
+            log.error("voice change failed: %s", error)
+            self.on_problem(str(error))
+        finally:
+            with self._voice_lock:
+                self._swaps -= 1
+                if self._swaps == 0 and not self._swap_failed:
+                    self._ready.set()  # on a failure it stays cleared: no other voice is put in its place
+
+    def use_backend(self, name: str) -> None:
+        """Switch between "piper", "rvc" and "xtts" while running. Blocking when it has to load a model."""
+        if name == self.config.backend and (not self._rvc_wanted() or (self._rvc and self._rvc.alive)) and (
+                not self._xtts_wanted() or (self._xtts and self._xtts.alive)):
+            return
+        self.stop()
+        self._ready.clear()
+        self.config.backend = name
+        try:
+            check_voice(self.config, self._active_dir)
+            if self._rvc_wanted():
+                self._start_rvc()
+            elif self._rvc is not None:
+                self._rvc.close()
+                self._rvc = None
+            if self._xtts_wanted():
+                self._start_xtts()
+            elif self._xtts is not None:
+                self._xtts.close()  # 2-3 GB of memory that nothing uses now
+                self._xtts = None
+        except (VoiceError, RvcError, XttsError) as error:
+            log.error("voice switch to %s failed: %s", name, error)
+            self.on_problem(str(error))
+            return  # stays not-ready: no other voice is put in its place
+        self._ready.set()
+
+    @property
+    def ready(self) -> bool:
+        return self._ready.is_set()
+
+    @property
+    def speaking(self) -> bool:
+        return self._speaking
+
+    @property
+    def busy(self) -> bool:
+        """Speaking now, or something is queued or still sitting in the audio buffer."""
+        return self._speaking or self._taking or not self._requests.empty() or self._pending_samples() > 0
+
+    # -------------------------------------------------------------- public
+
+    def say(self, text: str, append: bool = False) -> None:
+        """Speak. By default this replaces whatever was being said - a newer reply makes the
+        old one obsolete. append=True queues behind it instead (the next streamed sentence)."""
+        text = clean_for_speech(text)
+        if not text:
+            return
+        with self._lock:
+            if not append:
+                self._generation += 1
+            generation = self._generation
+        if not append:
+            self._clear_audio()
+        try:
+            self._requests.put_nowait((generation, text))
+        except queue.Full:
+            log.warning("speech queue full, dropping: %s", text[:40])
+
+    def stop(self) -> None:
+        with self._lock:
+            self._generation += 1
+        self._clear_audio()
+        if self._xtts is not None:
+            self._xtts.cancel()
+
+    # ------------------------------------------------------------ internals
+
+    def _clear_audio(self) -> None:
+        with self._buffer_lock:
+            self._buffer = np.zeros(0, dtype=np.float32)
+
+    def _ensure_stream(self, rate: int) -> None:
+        if self._stream is not None and self._stream_rate == rate:
+            return
+        if self._stream is not None:  # the two voices play at different rates
+            self._stream.stop()
+            self._stream.close()
+            self._stream = None
+        self._stream_rate = rate
+        import sounddevice as sd
+
+        def callback(outdata, frames, _time, _status):
+            with self._buffer_lock:
+                chunk = self._buffer[:frames]
+                self._buffer = self._buffer[frames:]
+            out = np.zeros(frames, dtype=np.float32)
+            out[: len(chunk)] = chunk
+            outdata[:, 0] = out
+            self.on_level(float(np.sqrt(np.mean(out * out))) * 4 if len(chunk) else 0.0)
+
+        self._stream = sd.OutputStream(samplerate=rate, channels=1, dtype="float32", callback=callback,
+                                       blocksize=1024, latency="low")
+        self._stream.start()
+
+    def _pending_samples(self) -> int:
+        with self._buffer_lock:
+            return len(self._buffer)
+
+    def _worker(self) -> None:
+        import time
+
+        while True:
+            generation, text = self._requests.get()
+            self._taking = True
+            if not self._ready.wait(timeout=300):  # a model on a processor can take minutes on a cold start
+                log.error("voice never became ready; dropping a phrase")
+                self._taking = False
+                continue
+            if generation != self._generation:
+                self._taking = False
+                continue
+            voice = self._voice
+            if self._xtts_wanted() and self._xtts is None:
+                try:
+                    self._start_xtts()
+                except XttsError as error:
+                    log.error("voice model failed: %s", error)
+                    self.on_problem(str(error))
+                    self._taking = False
+                    self.on_end(False)
+                    continue
+            xtts = self._xtts if self._xtts_wanted() else None
+            rvc = self._rvc if self._rvc_wanted() else None
+            rate = XTTS_RATE if xtts is not None else RVC_RATE if rvc is not None else voice.config.sample_rate
+            try:
+                self._ensure_stream(rate)
+            except Exception:  # noqa: BLE001
+                log.exception("audio output unavailable")
+                self._taking = False
+                self.on_end(False)
+                continue
+            from piper import SynthesisConfig
+
+            syn = SynthesisConfig(length_scale=1.0 / max(0.5, min(2.0, self.config.speed)),
+                                  volume=max(0.0, min(1.0, self.config.volume)))
+            self.current_text = text
+            self._speaking = True
+            self._taking = False
+            self.on_start()
+            completed = True
+            try:
+                if xtts is not None:
+                    completed = self._say_xtts(xtts, text, generation)
+                    chunks = ()
+                else:
+                    chunks = voice.synthesize(text, syn_config=syn)
+                # One chunk per sentence: the first sentence plays while the rest is synthesised.
+                for chunk in chunks:
+                    if generation != self._generation:
+                        completed = False
+                        break
+                    samples = np.asarray(chunk.audio_float_array, dtype=np.float32)
+                    if rvc is not None:
+                        samples = rvc.convert(samples, chunk.sample_rate)  # may take a couple of seconds
+                        if generation != self._generation:
+                            completed = False
+                            break
+                    with self._buffer_lock:
+                        self._buffer = np.concatenate([self._buffer, samples])
+                # Wait for the audio to drain only when nothing else is queued. Waiting after every
+                # sentence (as before) meant the next one was synthesised - and with the RVC voice
+                # converted, 1-2 s - only after this one had finished playing: a pause at every full stop.
+                while completed and self._pending_samples() > 0 and self._requests.empty():
+                    if generation != self._generation:
+                        completed = False
+                        break
+                    time.sleep(0.02)
+            except (RvcError, XttsError) as error:  # no fallback: report it and stay silent
+                log.error("voice conversion failed: %s", error)
+                self.on_problem(str(error))
+                completed = False
+            except Exception:  # noqa: BLE001 - a broken sentence must not kill the voice
+                log.exception("synthesis failed")
+                completed = False
+            finally:
+                self._speaking = False
+                self.current_text = ""
+                self.on_level(0.0)
+                self.on_end(completed)
+
+    def _say_xtts(self, xtts: XttsClient, text: str, generation: int) -> bool:
+        """Sentence by sentence into the audio buffer. False when it was cut off.
+
+        On a processor the model makes speech about half as fast as it is spoken, so a sentence started at its first chunk
+        would stutter. It starts when enough of it is ready for the rest to arrive in time (`_lead_seconds`)."""
+        import time
+
+        volume = max(0.0, min(1.0, self.config.volume))
+        speed = max(0.5, min(2.0, self.config.speed))
+        for sentence in split_for_voice(text):
+            stream = xtts.speak(sentence, self._xtts_voice, speed)
+            started = time.perf_counter()
+            held: list[np.ndarray] = []
+            made = 0.0
+            flowing = False
+            try:
+                for samples in stream:
+                    if generation != self._generation:
+                        return False
+                    samples = samples * volume
+                    made += len(samples) / XTTS_RATE
+                    if flowing:
+                        self._append_audio(samples)
+                        continue
+                    held.append(samples)
+                    if made + self._pending_samples() / XTTS_RATE >= self._lead_seconds(sentence, speed):
+                        flowing = True
+                        self._append_audio(np.concatenate(held))
+                        held = []
+            finally:
+                stream.close()  # a phrase left unfinished is read away by the client, or it would answer the next one
+            if held:
+                if generation != self._generation:
+                    return False
+                self._append_audio(np.concatenate(held))
+            spent = time.perf_counter() - started
+            if spent > 0.3 and made > 0:  # it was synthesised, not read from disk: this is the speed of this machine now
+                self._xtts_pace = 0.7 * self._xtts_pace + 0.3 * (spent / made)
+        return True
+
+    def _lead_seconds(self, sentence: str, speed: float) -> float:
+        """How much of a sentence must be ready before it starts: with pace p (seconds of work per second of speech) and a
+        length of L, the rest takes (L - lead) * p to make, and that must fit into L - ... the playing time of what is left."""
+        length = len(sentence) / (CHARS_PER_SECOND * speed)
+        pace = max(0.0, self._xtts_pace)
+        if pace <= 1.0:
+            return 0.0
+        return min(length, length * (1 - 1 / pace) * 1.1)
+
+    def _append_audio(self, samples: np.ndarray) -> None:
+        with self._buffer_lock:
+            self._buffer = np.concatenate([self._buffer, samples])
+
+    def close(self) -> None:
+        self.stop()
+        if self._xtts is not None:
+            self._xtts.close()
+        if self._rvc is not None:
+            self._rvc.close()
+        if self._stream is not None:
+            self._stream.stop()
+            self._stream.close()
+            self._stream = None

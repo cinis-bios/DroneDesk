@@ -1,0 +1,8 @@
+# The environment of the XTTS-v2 voice worker (.venv-xtts). Exact versions that worked on Windows 11, Python 3.12, CPU.
+# torch stays at 2.8: from 2.9 on coqui-tts needs torchcodec and FFmpeg just to be imported.
+torch==2.8.0
+torchaudio==2.8.0
+coqui-tts==0.28.0
+transformers==5.22.1
+six
+soundfile==0.14.0

@@ -1,0 +1,117 @@
+DroneDesk Source License 1.0 (DDSL-1.0)
+
+Copyright (c) 2026 Sardor Abdullayev. All rights reserved except as granted below.
+
+THIS IS A CUSTOM SOURCE-AVAILABLE LICENSE. It is NOT an open-source license, it has not been approved by the Open Source
+Initiative, and it is not an official or standard license of any organization. It was written for this project only.
+
+1. DEFINITIONS
+
+"Licensor" means Sardor Abdullayev, the copyright holder of the Software.
+
+"Software" means the original DroneDesk source code, scripts, tests and documentation written by the Licensor and published
+in the official DroneDesk repository, in the form in which the Licensor published them. The Software does NOT include
+Third-Party Materials.
+
+"Third-Party Materials" means everything that the Licensor does not own or has no right to license, including without
+limitation: the Murder Drones characters, names and series; artwork, including the PNGTuber artwork by MegBanned; fonts;
+voice, speech and language models and recordings; libraries and dependencies; and any other third-party code or assets. They
+are listed in THIRD_PARTY_NOTICES.md. They stay under their own owners' rights and licenses.
+
+"Modified Version" means any copy of the Software that has been changed, translated, adapted or combined with other material.
+
+"Personal Non-Commercial Use" means use by an individual for private, personal, educational or hobby purposes, without any
+payment, fee, or other commercial advantage, direct or indirect, and not as part of a business, a service offered to others, or
+a product.
+
+"Commercial Use" means any use that is not Personal Non-Commercial Use, including selling, licensing for a fee, offering as a
+service, bundling with a paid product, or using it to obtain commercial advantage or monetary compensation.
+
+2. WHAT YOU MAY DO
+
+Subject to the conditions of this license, the Licensor grants you a non-exclusive, worldwide, royalty-free, non-transferable,
+non-sublicensable, revocable (see section 9) license to:
+
+  (a) view and study the source code of the Software;
+  (b) download and clone the official repository and make the copies needed to do (a), (c), (d) and (e);
+  (c) run the Software for Personal Non-Commercial Use;
+  (d) modify your own downloaded copies of the Software and experiment with them locally, for Personal Non-Commercial Use;
+  (e) submit Contributions to the Licensor as described in section 6, report bugs and suggest ideas.
+
+3. WHAT YOU MAY NOT DO
+
+Without the Licensor's prior written permission you may not:
+
+  (a) sell the Software or any Modified Version;
+  (b) make any Commercial Use of the Software or any Modified Version;
+  (c) distribute, publish or otherwise make available the Software or a Modified Version commercially, or repackage it as a
+      paid product or as part of one;
+  (d) distribute or publish a Modified Version in any way other than the ways expressly allowed in this license (for example a
+      Contribution under section 6, or the GitHub forking described in section 7);
+  (e) claim that you wrote the Software, or that the Licensor endorses you, your Modified Version or your use;
+  (f) remove, alter or obscure copyright, license, attribution or credit notices in the Software, the application, or the
+      documentation.
+
+Anything that this license does not expressly allow is not allowed and is reserved by the Licensor.
+
+4. NOTICES AND ATTRIBUTION
+
+Every copy of the Software that you keep or pass on as permitted by this license must keep this license text and all
+copyright, attribution and credit notices intact, including THIRD_PARTY_NOTICES.md and the credits shown in the application.
+
+5. THIRD-PARTY MATERIALS
+
+This license applies ONLY to the Software. The Licensor does not own, and this license does not grant any right in,
+Third-Party Materials. The Licensor claims no ownership of the Murder Drones characters, of artwork, fonts or voice models
+made by others, or of any dependency. DroneDesk is an unofficial fan project; it is not affiliated with or endorsed by GLITCH
+Productions or by any other owner of Third-Party Materials. You must obtain Third-Party Materials yourself, from their owners
+or from the sources named in THIRD_PARTY_NOTICES.md, and comply with their licenses. Nothing in this license restricts the
+rights that a dependency's own license gives you over that dependency.
+
+6. CONTRIBUTIONS
+
+The official repository remains under the Licensor's control. Pull Requests, patches, issues and ideas ("Contributions") are
+welcome, but the Licensor alone decides whether, how and when any Contribution is reviewed, changed, merged or rejected, and
+is under no obligation to accept or credit it. Nobody other than the Licensor and people the Licensor has given write access
+may change the official repository.
+
+By submitting a Contribution you (i) confirm that you wrote it or have the right to submit it, and that it contains no
+Third-Party Materials unless clearly identified and permitted; and (ii) grant the Licensor a perpetual, worldwide,
+non-exclusive, royalty-free, irrevocable license to use, copy, modify, publish, distribute and sublicense your Contribution
+as part of the Software or otherwise, including under different terms. You keep the copyright in your Contribution.
+
+7. GITHUB
+
+The official repository is hosted on GitHub. GitHub's Terms of Service give GitHub users certain rights over public
+repositories, such as viewing them and forking them on the GitHub platform. This license does not take those rights away, and
+nothing in it overrides or limits GitHub's Terms of Service. A fork on GitHub is a copy of the Software: this license applies
+to it, section 4 applies to it, and it gives no right to Commercial Use or to any distribution outside GitHub's platform
+terms.
+
+8. COMMERCIAL AND OTHER PERMISSIONS
+
+If you want to do something this license does not allow, ask the Licensor first (through the official repository) and wait for
+written permission.
+
+9. TERMINATION
+
+Your rights under this license end automatically if you breach it. If you stop the breach, rights granted to you are
+reinstated after 30 days from the Licensor's notice that you have stopped, unless the Licensor says otherwise. When your rights
+end, you must stop using the Software and delete your copies, except for what GitHub's Terms of Service separately allow.
+Sections 3, 5, 6, 10 and 11 survive termination.
+
+10. NO WARRANTY
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NON-INFRINGEMENT. THE SOFTWARE CONTROLS A COMPUTER (IT CAN OPEN, CLOSE
+AND TYPE INTO PROGRAMS AND CAN SHUT THE COMPUTER DOWN); YOU USE IT AT YOUR OWN RISK.
+
+11. LIMITATION OF LIABILITY
+
+TO THE EXTENT PERMITTED BY LAW, THE LICENSOR IS NOT LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT
+OR OTHERWISE, ARISING FROM OR IN CONNECTION WITH THE SOFTWARE OR ITS USE.
+
+12. GENERAL
+
+If a provision of this license is unenforceable where you are, the rest stays in effect. This license is the whole agreement
+about the Software between you and the Licensor. No governing law or court is chosen in this text.

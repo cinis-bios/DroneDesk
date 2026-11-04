@@ -1,0 +1,826 @@
+"""Text -> outcome, deterministically. No LLM is ever consulted here.
+
+match() returns one of:
+  Call(tool, params)   - a registered tool to run now, with validated-shape params
+  Ask(question, resume)- something specific is missing; resume(answer) finishes it
+  Reply(text)          - a complete answer that needs no tool ("Не нашла «X»")
+  NoMatch()            - genuinely not a command; the caller may try the local LLM
+
+Rules run in a fixed priority order and the first one that claims the phrase
+wins. Ordering is the whole design: "выключи звук" must reach volume before
+it reaches "выключи <app>", and "поставь на паузу" must reach pause before it
+reaches seek.
+"""
+
+from __future__ import annotations
+
+import re
+import time
+from dataclasses import dataclass
+from typing import Any, Callable, Protocol
+
+from .intent import simplify
+from .normalize import normalize
+from .outcomes import Ask, Call, Compound, NoMatch, Outcome, Reply  # noqa: F401 - the outcomes are imported from here everywhere
+from .parsers import (clock_time, format_number, parse_duration, parse_keys, parse_level, parse_timestamp, seconds_until,
+                      split_duration)
+from .workspace import WorkspaceRules
+
+# ---------------------------------------------------------------- targets
+
+
+@dataclass(frozen=True)
+class Target:
+    kind: str  # "url" | "app" | "folder" | "uri"
+    value: str  # url, launch id, filesystem path, shell uri
+    label: str  # what NORI says out loud
+
+
+class Resolver(Protocol):
+    def resolve(self, name: str) -> Target | None: ...
+
+    def has_alias(self, name: str) -> bool: ...
+
+
+# ---------------------------------------------------------------- engine
+
+_OPEN = r"(?:открой|откройте|открыть|запусти|запустить|зайди на|зайди в|перейди на|перейди в|покажи)"
+_CLOSE = r"(?:закрой|закрыть|выруби|заверши|завершить)"
+# What people call the thing that is playing; "включи видео" means "resume it", not "search for видео".
+_MEDIA = r"(?:видео|ролик\w*|клип\w*|музык\w*|трек\w*|песн\w*|композици\w*|воспроизведени\w*|плеер\w*|фильм\w*|стрим\w*)"
+_SEEK = r"(?:поставь|перемотай|промотай|перейди|начни|включи|запусти|воспроизведи|мотни|давай)"
+
+
+class Engine(WorkspaceRules):
+    def __init__(self, resolver: Resolver, clock: Callable[[], float] = time.time, music: str = "youtube") -> None:
+        self.resolver = resolver
+        self.clock = clock
+        self.entities = None  # entities.EntityStore: known names, set by the application (see entities.py)
+        self.music = music  # where "включи <песню>" goes: "yandex" (the app on this PC) or "youtube"
+        self._rules: list[tuple[str, Callable[[str], Outcome | None]]] = [
+            ("assistant.stop", self._stop),
+            ("assistant.sleep", self._sleep),
+            ("help", self._help),
+            ("time", self._time),
+            ("assistant.character", self._switch_character),
+            ("assistant.repeat", self._repeat),
+            ("assistant.quiet", self._quiet),
+            ("assistant.easter", self._easter),
+            ("timer", self._timer),
+            ("system.battery", self._battery),
+            ("calc", self._calc),
+            ("system.power", self._power),
+            ("workspace.voice", self._voice_volume),
+            ("workspace.stopwatch", self._stopwatch),
+            ("workspace.repeating", self._repeating),
+            ("workspace.plans", self._plans),
+            ("workspace.facts", self._facts),
+            ("workspace.tasks", self._tasks),
+            ("workspace.notes", self._notes),
+            ("workspace.google", self._google),
+            ("workspace.office", self._office),
+            ("workspace.clipboard", self._clipboard),
+            ("workspace.editing", self._editing),
+            ("workspace.windows", self._window_moves),
+            ("memory.save", self._remember),
+            ("memory.forget", self._forget),
+            ("volume.mute", self._mute),
+            ("volume", self._volume),
+            ("brightness", self._brightness),
+            ("media.pause", self._pause),
+            ("media.play", self._play),
+            ("media.next", self._next),
+            ("media.previous", self._previous),
+            ("media.now_playing", self._now_playing),
+            ("media.seek_relative", self._seek_relative),
+            ("media.seek", self._seek),
+            ("keys.press", self._press),
+            ("keys.type", self._type),
+            ("system.screenshot", self._screenshot),
+            ("system.lock", self._lock),
+            ("system.load", self._load),
+            ("windows", self._windows),
+            ("browser.tabs", self._tabs),
+            ("scroll", self._scroll),
+            ("telegram.send", self._telegram),
+            ("telegram.open_chat", self._telegram_chat),
+            ("music", self._music),
+            ("web.youtube", self._youtube),
+            ("web.search", self._search),
+            ("files.create_folder", self._create_folder),
+            ("open", self._open),
+            ("close", self._close),
+        ]
+
+    # ------------------------------------------------------------- entry
+
+    def understand(self, raw: str) -> str:
+        """What the rules actually see after address, politeness and request frames are peeled off."""
+        return simplify(raw)
+
+    _CONNECTOR = re.compile(r"\s+(?:и потом|а потом|и затем|а затем|потом|затем|а также|и еще|и ещё|и)\s+")
+    # tools that are never part of a compound: they need their own confirmation or are not a command in themselves
+    _SOLO = frozenset({"telegram.send", "assistant.sleep", "assistant.stop", "assistant.character", "assistant.repeat",
+                       "assistant.quiet", "assistant.easter",
+                       "memory.save_alias", "memory.forget_alias", "system.shutdown", "system.restart",
+                       "system.power_cancel", "memory.forget_all", "notes.clear"})
+
+    def match(self, raw: str) -> Outcome:
+        text = simplify(raw)
+        if not text:
+            return NoMatch(raw)
+        compound = self._compound(text)
+        if compound is not None:
+            return compound
+        return self._single(text, raw)
+
+    def _single(self, text: str, raw: str = "", guess: bool = True) -> Outcome:
+        self._guessing = guess
+        for _name, rule in self._rules:
+            outcome = rule(text)
+            if outcome is not None:
+                return outcome
+        return NoMatch(raw or text)
+
+    def _compound(self, text: str) -> Compound | None:
+        """Split at "и", "потом", "затем" - but only when every part is, on its own, a clean command. A rule's
+        guess ("включи <неизвестное>" is a song) never counts, so "найди хлеб и масло" stays one search."""
+        pieces = [p.strip() for p in self._CONNECTOR.split(text) if p.strip()]
+        if len(pieces) < 2:
+            return None
+        calls: list[Call] = []
+        for piece in pieces:
+            outcome = self._single(piece, guess=False)
+            if not isinstance(outcome, Call) or outcome.tool in self._SOLO or outcome.tool.startswith("assistant."):
+                return None
+            calls.append(outcome)
+        return Compound(calls)
+
+    # ------------------------------------------------------------ assistant
+
+    def _stop(self, t: str) -> Outcome | None:
+        if re.fullmatch(r"(стоп|хватит|замолчи|молчи|помолчи|тихо|достаточно|отмена|отбой)", t):
+            return Call("assistant.stop", intent="assistant.stop")
+        return None
+
+    def _sleep(self, t: str) -> Outcome | None:
+        if re.fullmatch(r"(спи|иди спать|отдыхай|не слушай|перестань слушать|засыпай|пока)", t):
+            return Call("assistant.sleep", intent="assistant.sleep")
+        return None
+
+    def _help(self, t: str) -> Outcome | None:
+        if re.search(r"\b(что ты умеешь|что ты можешь|список команд|какие (есть )?команды)\b|^помощь$", t):
+            return Call("assistant.help", intent="help")
+        return None
+
+    def _time(self, t: str) -> Outcome | None:
+        if re.search(r"\b(сколько (сейчас )?времени(?! осталось)|который (сейчас )?час|сколько время|какое (сейчас )?время)\b", t):
+            return Call("system.time", intent="time")
+        if re.search(r"\b(какое (сегодня )?число|какая (сегодня )?дата|какой сегодня день)\b", t):
+            return Call("system.date", intent="date")
+        return None
+
+    # ------------------------------------------------- timers, battery, sums, power
+
+    _SET = r"(?:поставь|поставить|включи|запусти|заведи|засеки|установи|выставь|сделай|создай)"
+    _TIMER_WORD = r"(?:таймер\w*|будильник\w*|напоминани\w*)"
+
+    _EGG_PHRASES = (
+        ("real", r"(?:ты )?(?:настоящ\w+|реальн\w+|живо[йе]|живая)(?: на самом деле)?"),
+        ("best", r"кто (?:из вас )?(?:лучше|лучший|самый лучший)(?: дрон)?|кто (?:из вас )?круче"),
+        ("secret", r"(?:расскажи|скажи) (?:мне )?(?:свой )?секрет|у тебя есть секрет"),
+        ("sing", r"(?:ты )?(?:споешь|спой)(?: (?:мне )?(?:песню|что нибудь))?"),
+    )
+
+    def _easter(self, t: str) -> Outcome | None:
+        """Secret phrases: what she answers depends on who she is (nori/eggs.py), so only the key travels."""
+        for key, pattern in self._EGG_PHRASES:
+            if re.fullmatch(pattern, t):
+                return Call("assistant.easter", {"key": key}, intent="assistant.easter")
+        return None
+
+    def _quiet(self, t: str) -> Outcome | None:
+        """Quiet mode: answers only in the bubble ("тихий режим", "отвечай только текстом"), and back ("говори вслух")."""
+        if re.fullmatch(r"(?:(?:включи|поставь|перейди в|давай|хочу) )?(?:тихий|беззвучный) режим|режим тишины|"
+                        r"(?:включи|поставь|перейди в) режим тишины|(?:отвечай|пиши) (?:только )?(?:текстом|в пузыре|буквами)|"
+                        r"не отвечай голосом|без голоса|не говори вслух|(?:говори|отвечай) без голоса", t):
+            return Call("assistant.quiet", {"on": True}, intent="assistant.quiet")
+        if re.fullmatch(r"(?:(?:выключи|отключи|убери|закончи) )(?:тихий|беззвучный) режим|(?:выключи|отключи|убери) режим тишины|"
+                        r"(?:говори|отвечай) (?:голосом|вслух)|включи голос|(?:можешь )?говорить", t):  # "можешь" is peeled off first
+            return Call("assistant.quiet", {"on": False}, intent="assistant.quiet")
+        return None
+
+    def _repeat(self, t: str) -> Outcome | None:
+        if re.fullmatch(r"повтори(?:м)?(?: (?:еще раз|последнее|это|что (?:ты )?(?:сказал\w*|говорил\w*)))?"  # "повторим": a misreading
+                        r"|что ты (?:сказал\w*|говорил\w*)(?: только что)?|как ты сказал\w*", t):
+            return Call("assistant.repeat", intent="assistant.repeat")
+        return None
+
+    def _timer(self, t: str) -> Outcome | None:
+        """Timers ("таймер на 5 минут"), reminders ("напомни через час позвонить маме") and alarms ("будильник на 7:30")."""
+        # "админи" is how the recogniser writes "отмени" (measured on synthetic speech)
+        m = re.fullmatch(rf"(?:отмени|отмена|админи|удали|убери|сбрось|выключи|останови|сними)\s+(?P<all>все\s+)?(?P<kind>{self._TIMER_WORD})"
+                         r"(?:\s+(?:про|о|на|с)\s+(?P<label>.+))?", t)
+        if m:
+            label = (m.group("label") or "").strip()
+            if m.group("kind").startswith("будильник") and not label:
+                label = "будильник"
+            everything = bool(m.group("all")) or m.group("kind") in ("таймеры", "будильники", "напоминания")
+            params: dict[str, Any] = {"everything": True} if everything else ({"label": label} if label else {})
+            return Call("timer.cancel", params, intent="timer.cancel")
+        if re.fullmatch(r"сколько (?:еще |ещё )?(?:осталось|времени осталось)(?: (?:на|до) " + self._TIMER_WORD + r")?"
+                        r"|(?:какие|покажи|скажи|есть ли)(?: у меня)? " + self._TIMER_WORD + r"(?: есть| стоят| поставлены)?"
+                        r"|что на таймере|сколько до (?:таймера|будильника)", t):
+            return Call("timer.status", intent="timer.status")
+
+        reminder = re.search(r"\bнапомн(?:и|ить|ю)\b", t)  # "напомню": what the recogniser writes for "напомни"
+        alarm = re.match(rf"(?:{self._SET}\s+)?будильник\w*(?:\s+(?P<rest>.+))?$", t) or re.match(
+            r"разбуди(?: меня)?\s+(?P<rest>.+)", t)
+        timer = re.match(rf"(?:{self._SET}\s+)?таймер\w*(?:\s+(?P<rest>.+))?$", t) or re.match(
+            r"засеки\s+(?P<rest>.+)", t)
+        if alarm:
+            rest = alarm.group("rest") or ""
+            if re.search(r"\bчерез\b", rest):  # "разбуди меня через двадцать минут": a length, not a time of day
+                seconds, _label = split_duration(rest)
+                if seconds is not None:
+                    return self._set_timer(seconds, "", "alarm")
+            at = clock_time(t) or self._bare_hour(re.sub(r"^(?:на|в)\s+", "", rest))  # the whole phrase: "на семь вечера" needs its "на"
+            if at is None:
+                return Ask("На какое время поставить будильник?", lambda a: self._alarm_at(a) or Reply("Не поняла время.", ok=False))
+            return self._set_timer(seconds_until(at[0], at[1], self.clock()), "", "alarm")
+        if timer:
+            rest = timer.group("rest") or ""
+            seconds, label = split_duration(rest)  # "на 5 минут", "на час": the "на" is what makes a bare "час" a length
+            if seconds is None:
+                if re.search(r"\b(?:дн\w*|сутки|суток|недел\w*|месяц\w*|год\w*)\b", rest):
+                    return Reply("Так надолго я не поставлю: самое большее двое суток.", ok=False)
+                return Ask("На сколько поставить таймер?", lambda a: self._timer_for(a) or Reply("Не поняла срок.", ok=False))
+            return self._set_timer(seconds, label, "timer")
+        if reminder:
+            rest = re.sub(r"\bнапомн(?:и|ить|ю)\b(?:\s+мне)?|\bмне\b", " ", t, count=1)
+            rest = re.sub(r"\s+", " ", rest).strip()
+            at = clock_time(rest)
+            if at is not None:
+                seconds, label = seconds_until(at[0], at[1], self.clock()), at[2]
+            else:
+                seconds, label = split_duration(rest)
+            label = re.sub(r"^(?:о том,? )?что\s+", "", label.strip())
+            if seconds is not None and label:
+                return self._set_timer(seconds, label, "reminder")
+            if seconds is not None:
+                return Ask("О чём напомнить?", lambda a: self._set_timer(seconds, a.strip(), "reminder"))
+            if label:
+                return Ask(f"Через сколько напомнить: «{label}»?",
+                           lambda a: self._remind_in(a, label) or Reply("Не поняла срок.", ok=False))
+        return None
+
+    @staticmethod
+    def _bare_hour(text: str) -> tuple[int, int, str] | None:
+        """"на семь" / "на семь тридцать" after the word "будильник": the word already says it is a time of day."""
+        from .normalize import as_int, tokenize
+
+        numbers = [as_int(x.number) for x in tokenize(text) if x.is_number]
+        if len(numbers) == 1 and numbers[0] is not None and 0 <= numbers[0] <= 23:
+            return numbers[0], 0, ""
+        if len(numbers) == 2 and None not in numbers and 0 <= numbers[0] <= 23 and 0 <= numbers[1] <= 59:  # type: ignore[operator]
+            return numbers[0], numbers[1], ""  # type: ignore[return-value]
+        return None
+
+    def _alarm_at(self, answer: str) -> Outcome | None:
+        at = clock_time(answer) or self._bare_hour(answer)
+        return self._set_timer(seconds_until(at[0], at[1], self.clock()), "", "alarm") if at else None
+
+    def _timer_for(self, answer: str) -> Outcome | None:
+        seconds, label = split_duration(answer)
+        return self._set_timer(seconds, label, "timer") if seconds is not None else None
+
+    def _remind_in(self, answer: str, label: str) -> Outcome | None:
+        at = clock_time(answer)
+        if at is not None:
+            return self._set_timer(seconds_until(at[0], at[1], self.clock()), label, "reminder")
+        seconds, _rest = split_duration(answer)
+        return self._set_timer(seconds, label, "reminder") if seconds is not None else None
+
+    @staticmethod
+    def _set_timer(seconds: int, label: str, kind: str) -> Outcome:
+        from ..timers import MAX_SECONDS
+
+        if seconds < 1:
+            return Reply("Срок получился нулевой, поставить нечего.", ok=False)
+        if seconds > MAX_SECONDS:
+            return Reply("Так надолго я не поставлю: самое большее двое суток.", ok=False)
+        params: dict[str, Any] = {"seconds": seconds, "kind": kind}
+        if label.strip():
+            params["label"] = label.strip()
+        return Call("timer.set", params, intent="timer.set")
+
+    def _battery(self, t: str) -> Outcome | None:
+        if re.fullmatch(
+            r"(?:сколько|какой|какая)(?: сейчас)?(?: у меня)?(?: процентов)?(?: (?:заряд\w*|батаре\w*|аккумулятор\w*))+(?: осталось| сейчас)*"
+            r"|(?:покажи|скажи|проверь|узнай)(?: мне)?(?: (?:уровень|процент\w*))? (?:заряд\w*|батаре\w*)(?: батареи| аккумулятора)?"
+            r"|(?:как|что с|что там с)(?: там)?(?: моя| у меня)? (?:батаре\w*|заряд\w*)"
+            r"|заряд(?: батареи)?|батарея|уровень заряда|сколько осталось (?:заряда|батареи)|сколько заряда|на сколько процентов заряжен\w*",
+            t,
+        ):
+            return Call("system.battery", intent="system.battery")
+        return None
+
+    _OPERATORS = {"плюс": "+", "прибавить": "+", "минус": "-", "отнять": "-", "вычесть": "-",
+                  "умножить": "*", "умножь": "*", "помножить": "*", "разделить": "/", "раздели": "/", "поделить": "/",
+                  "подели": "/"}
+
+    def _calc(self, t: str) -> Outcome | None:
+        """"сколько будет два плюс два", "посчитай пятнадцать процентов от двух тысяч": spoken sums, words or digits."""
+        from .normalize import tokenize
+
+        # "только будет": how the recogniser writes "сколько будет" now and then (the sum itself must still be a sum)
+        m = re.fullmatch(r"(?:скажи )?(?:(?:сколько|только|скока) будет|сколько получится|сколько станет|посчитай|вычисли|реши)"
+                         r"\s+(?P<expr>.+)", t)
+        if not m:
+            return None
+        expr = m.group("expr")
+        percent = re.fullmatch(r"(?P<p>.+?)\s+процент\w*\s+от\s+(?P<n>.+)", expr)
+        if percent:
+            p, n = (self._single_number(percent.group(k)) for k in ("p", "n"))
+            return None if p is None or n is None else Reply(f"{format_number(n * p / 100)}.")
+        square = re.fullmatch(r"(?P<n>.+?)\s+в\s+(?P<power>квадрате|кубе)", expr)
+        if square:
+            n = self._single_number(square.group("n"))
+            return None if n is None else Reply(f"{format_number(n ** (2 if square.group('power') == 'квадрате' else 3))}.")
+        values: list[float | str] = []
+        for token in tokenize(expr):
+            if token.is_number:
+                if values and not isinstance(values[-1], str):
+                    return None  # two numbers in a row: not a sum we can read
+                values.append(float(token.number))  # type: ignore[arg-type]
+            elif token.text in self._OPERATORS:
+                if not values or isinstance(values[-1], str):
+                    return None
+                values.append(self._OPERATORS[token.text])
+            elif token.text == "на" and values and isinstance(values[-1], str) and values[-1] in "*/":
+                continue  # "умножить на", "разделить на"
+            else:
+                return None
+        if len(values) < 3 or isinstance(values[-1], str):
+            return None
+        # multiplication and division first, then addition and subtraction
+        numbers: list[float] = [values[0]]  # type: ignore[list-item]
+        adds: list[str] = []
+        for op, number in zip(values[1::2], values[2::2]):
+            if op in ("*", "/"):
+                if op == "/" and number == 0:
+                    return Reply("На ноль делить нельзя.", ok=False)
+                left = numbers.pop()
+                numbers.append(left * number if op == "*" else left / number)  # type: ignore[operator]
+            else:
+                adds.append(op)  # type: ignore[arg-type]
+                numbers.append(number)  # type: ignore[arg-type]
+        result = numbers[0]
+        for op, number in zip(adds, numbers[1:]):
+            result = result + number if op == "+" else result - number
+        return Reply(f"{format_number(result)}.")
+
+    @staticmethod
+    def _single_number(text: str) -> float | None:
+        from .normalize import tokenize
+
+        tokens = tokenize(text)
+        return tokens[0].number if len(tokens) == 1 and tokens[0].is_number else None
+
+    _COMPUTER = r"(?:мой\s+)?(?:компьютер|комп|пк|ноутбук)"
+
+    def _power(self, t: str) -> Outcome | None:
+        if re.fullmatch(rf"(?:выключи|выруби|отключи)\s+{self._COMPUTER}|заверши работу(?:\s+{self._COMPUTER})?", t):
+            return Call("system.shutdown", intent="system.shutdown")
+        if re.fullmatch(rf"(?:перезагрузи|перезапусти)\s+{self._COMPUTER}", t):
+            return Call("system.restart", intent="system.restart")
+        if re.fullmatch(r"(?:отмени|отмена|отмените)\s+(?:выключение|перезагрузку|завершение работы)(?:\s+компьютера)?"
+                        rf"|не выключ(?:ай|и)(?:\s+{self._COMPUTER})?", t):
+            return Call("system.power_cancel", intent="system.power_cancel")
+        return None
+
+    # --------------------------------------------------------------- memory
+
+    _THING =r"(?:персонажа|персонаж|дрона|дрон|аватара|аватар|аватарку|помощника|героя)"
+    # verbs that can only mean "another drone" before a drone's name, and verbs that usually mean something else
+    _SWITCH_VERBS = (r"(?:переключись|переключи|переключиться|смени|сменить|поменяй|поменять|позови|выбери|выбрать|"
+                     r"стань|будь|теперь ты|ты теперь)")
+    _MAYBE_SWITCH_VERBS = r"(?:включи|открой|запусти|поставь|покажи|давай|хочу|верни|режим)"
+
+    def _switch_character(self, t: str) -> Outcome | None:
+        """Another drone, by an explicit command only: "переключись на Ви", "смени персонажа на джей", "стань Узи",
+        and the looser "открой Син" / "включи Узи" when nothing on this PC is called that (a program wins)."""
+        from ..characters import find_character
+
+        def call(character) -> Call:
+            return Call("assistant.character", {"id": character.id}, intent="assistant.character")
+
+        m = re.fullmatch(rf"{self._SWITCH_VERBS}(?:\s+(?P<thing>{self._THING}))?(?:\s+на)?(?:\s+(?P<who>.+))?", t)
+        if m:
+            who, thing = (m.group("who") or "").strip(), m.group("thing")
+            character = find_character(who) if who else None
+            if character is not None:
+                return call(character)
+            if thing or (who and re.match(r"(?:стань|будь|теперь ты|ты теперь)\b", t)):
+                # "смени персонажа" / "выбери дрона": which one?
+                def resume(answer: str) -> Outcome:
+                    chosen = find_character(answer)
+                    return call(chosen) if chosen else Reply("Не поняла, какого дрона. Есть Узи, V, N, J и Cyn.", ok=False)
+
+                if not who:
+                    return Ask("Какого дрона: Узи, V, N, J или Cyn?", resume)
+                return Reply(f"Не знаю дрона «{who}». Есть Узи, V, N, J и Cyn.", ok=False)
+            return None  # "переключись на следующее окно" is not ours
+        m = re.fullmatch(rf"{self._MAYBE_SWITCH_VERBS}(?:\s+(?P<thing>{self._THING}))?(?:\s+на)?\s+(?P<who>\S+)", t)
+        if m:
+            who, thing = m.group("who"), m.group("thing")
+            character = find_character(who, loose=bool(thing))
+            if character is not None and (thing or self.resolver.resolve(who) is None):  # a real program of that name wins
+                return call(character)
+            if thing:  # "включи персонажа абв": they did say a character, so this is no program or song
+                return Reply(f"Не знаю дрона «{who}». Есть Узи, V, N, J и Cyn.", ok=False)
+        return None
+
+    def _remember(self, t: str) -> Outcome | None:
+        m = re.fullmatch(
+            r"(?:запомни|сохрани|добавь)\s+(?P<target>.+?)\s+(?:как|под названием|под именем|под словом)\s+(?P<alias>.+)",
+            t,
+        )
+        if not m:
+            return None
+        target_text, alias = m.group("target").strip(), m.group("alias").strip()
+        if re.match(r"^(https?://|www\.)|^[\w-]+\.[a-z]{2,}(/|$)", target_text):
+            url = target_text if target_text.startswith("http") else f"https://{target_text}"
+            target = Target("url", url, target_text)
+        else:
+            target = self.resolver.resolve(target_text)
+        if target is None:
+            return Reply(f"Не нашла «{target_text}», поэтому не могу это запомнить.", ok=False)
+        return Call(
+            "memory.save_alias",
+            {"alias": alias, "kind": target.kind, "value": target.value, "label": target.label},
+            intent="memory.save",
+        )
+
+    def _forget(self, t: str) -> Outcome | None:
+        m = re.fullmatch(r"(?:забудь|удали|убери)\s+(?:название\s+|ярлык\s+|из памяти\s+)?(?P<alias>.+)", t)
+        if m and self.resolver.has_alias(m.group("alias")):
+            return Call("memory.forget_alias", {"alias": m.group("alias")}, intent="memory.forget")
+        return None
+
+    # --------------------------------------------------------------- volume
+
+    def _mute(self, t: str) -> Outcome | None:
+        if re.search(r"\b(выключи|отключи|убери|вырубай|выруби)\s+(весь\s+)?звук\b|^без звука$|^мьют$", t):
+            return Call("volume.mute", {"on": True}, intent="volume.mute")
+        if re.search(r"\b(включи|верни)\s+звук\b|^со звуком$", t):
+            return Call("volume.mute", {"on": False}, intent="volume.unmute")
+        return None
+
+    def _volume(self, t: str) -> Outcome | None:
+        about_volume = bool(re.search(r"\b(громкост\w*|звук\w*)\b", t))
+        down = re.search(r"\b(убав\w*|уменьш\w*|понизь|понизить|сбав\w*|потише|тише)\b", t)
+        up = re.search(r"\b(прибав\w*|увелич\w*|повысь|повысить|погромче|громче)\b", t)
+        level = parse_level(t)
+        if down and (about_volume or re.search(r"\b(потише|тише)\b", t)):
+            return Call("volume.change", {"delta": -(level or 10)}, intent="volume.down")
+        if up and (about_volume or re.search(r"\b(погромче|громче)\b", t)):
+            return Call("volume.change", {"delta": level or 10}, intent="volume.up")
+        if re.search(r"\bгромкост\w*\b", t):
+            if level is not None:
+                return Call("volume.set", {"level": level}, intent="volume.set")
+            if re.search(r"\b(какая|сколько)\b", t):
+                return Call("volume.get", intent="volume.get")
+            if re.search(r"\b(на максимум|максимальн\w*|на полную)\b", t):
+                return Call("volume.set", {"level": 100}, intent="volume.set")
+        return None
+
+    def _brightness(self, t: str) -> Outcome | None:
+        if not re.search(r"\bяркост\w*\b", t):
+            return None
+        level = parse_level(t)
+        if re.search(r"\b(убав\w*|уменьш\w*|понизь|сбав\w*|темнее|потемнее)\b", t):
+            return Call("brightness.change", {"delta": -(level or 10)}, intent="brightness.down")
+        if re.search(r"\b(прибав\w*|увелич\w*|повысь|ярче|поярче)\b", t):
+            return Call("brightness.change", {"delta": level or 10}, intent="brightness.up")
+        if level is not None:
+            return Call("brightness.set", {"level": level}, intent="brightness.set")
+        if re.search(r"\b(на максимум|максимальн\w*|на полную)\b", t):
+            return Call("brightness.set", {"level": 100}, intent="brightness.set")
+        return None
+
+    # ---------------------------------------------------------------- media
+
+    def _pause(self, t: str) -> Outcome | None:
+        if re.fullmatch(
+            # "пауза", "поставь на паузу", "поставь видео на паузу", "нажми на паузу", "паузу на видео"
+            rf"(?:(?:поставь|поставить|включи|сделай|нажми|нажать|жми|жмякни)\s+)?(?:{_MEDIA}\s+)?(?:на\s+)?пауз\w*(?:\s+{_MEDIA})?"
+            # "останови видео", "выключи музыку" (not "выключи звук": that is volume.mute, and звук is not media)
+            rf"|(?:останови|остановить|приостанови|приостановить|стопни)(?:\s+{_MEDIA})?"
+            rf"|(?:выключи|отключи|заглуши)\s+{_MEDIA}"
+            rf"|стоп\s+{_MEDIA}",
+            t,
+        ):
+            return Call("media.pause", intent="media.pause")
+        return None
+
+    def _play(self, t: str) -> Outcome | None:
+        if re.fullmatch(
+            # a bare verb, or a verb and a media word: "продолжи", "включи видео", "запусти музыку"
+            rf"(?:продолжи|продолжай|продолжить|возобнови|возобновить|воспроизведи|воспроизвести|играй|играть|"
+            rf"включи|включить|запусти|запустить|поставь|давай)(?:\s+{_MEDIA})+(?:\s+(?:дальше|снова|еще раз|обратно))?"
+            r"|(?:продолжи|продолжай|возобнови|воспроизведи|играй|сними с паузы|сними паузу|снять с паузы)"
+            r"(?:\s+(?:играть|дальше|снова))?"
+            # "плей", "нажми плей", "жми на плей"
+            r"|(?:(?:нажми|жми|нажать)\s+)?(?:на\s+)?(?:плей|плэй|плеи|play)"
+            r"|включи\s+(?:видео|музыку|ролик)\s+обратно",
+            t,
+        ):
+            words = t.split(None, 1)
+            if words[0] in ("запусти", "запустить") and len(words) > 1 and self.resolver.has_alias(words[1]):
+                return None  # the user saved "музыка" as a shortcut: "запусти музыку" opens it
+            return Call("media.play", intent="media.play")
+        return None
+
+    def _next(self, t: str) -> Outcome | None:
+        if re.fullmatch(
+            rf"(?:следующ\w+|некст|дальше|давай дальше|скип)(?:\s+{_MEDIA})?"
+            rf"|(?:переключи|включи|давай|поставь|запусти|перейди на)\s+следующ\w+(?:\s+{_MEDIA})?"
+            rf"|(?:переключи|пропусти|скипни|скип)(?:\s+{_MEDIA})?",
+            t,
+        ):
+            return Call("media.next", intent="media.next")
+        return None
+
+    def _previous(self, t: str) -> Outcome | None:
+        if re.fullmatch(
+            rf"(?:предыдущ\w+|прошл\w+)(?:\s+{_MEDIA})?"
+            rf"|(?:верни|включи|поставь|давай|запусти|перейди на)\s+(?:предыдущ\w+|прошл\w+)(?:\s+{_MEDIA})?"
+            rf"|(?:верни|вернись)\s+(?:назад|на предыдущ\w+)",
+            t,
+        ):
+            return Call("media.previous", intent="media.previous")
+        return None
+
+    def _now_playing(self, t: str) -> Outcome | None:
+        if re.search(r"\b(что (сейчас |это )?(играет|за (песня|трек|музыка))|какая (это )?песня|что за песня)\b", t):
+            return Call("media.now_playing", intent="media.now_playing")
+        return None
+
+    def _seek_relative(self, t: str) -> Outcome | None:
+        m = re.search(r"\b(перемотай|промотай|отмотай|мотни|прокрути|перемотать)\b(?P<rest>.*)", t)
+        if not m:
+            return None
+        rest = m.group("rest")
+        backward = m.group(1) == "отмотай" or bool(re.search(r"\b(назад|обратно)\b", rest))
+        forward = bool(re.search(r"\b(вперед|дальше)\b", rest))
+        if not (backward or forward):
+            return None  # absolute: "перемотай на 3:14" - the seek rule handles it
+        seconds = parse_duration(rest) if re.search(r"\d|\w", rest) else None
+        if seconds is None:
+            seconds = 10
+        return Call("media.seek_relative", {"seconds": -seconds if backward else seconds}, intent="media.seek_relative")
+
+    def _seek(self, t: str) -> Outcome | None:
+        m = re.search(rf"\b{_SEEK}\b(?P<rest>.*\b(?:на|с|до|со)\b.*)", t)
+        if not m:
+            return None
+        rest = m.group("rest")
+        head = re.split(r"\b(?:на|с|до|со)\b", rest, maxsplit=1)[0].strip()
+        if head and not re.fullmatch(rf"(?:{_MEDIA}|это|его|ее|мне|назад|вперед|\s)+", head) and re.match(
+                r"(?:поставь|включи|запусти|воспроизведи|давай)\b", t):
+            return None  # "поставь чайник на пять минут" is not about the player
+        seconds = parse_timestamp(rest)
+        if seconds is not None:
+            return Call("media.seek", {"seconds": seconds}, intent="media.seek")
+        mentions_time = re.search(r"\b(минут\w*|секунд\w*|час\w*|\d+:\d+)\b", rest)
+        single = re.fullmatch(r".*\b(?:на|с|до)\s+(\d+|\w+)\s*", rest)
+        if mentions_time:
+            return Ask("Не поняла время. Скажи, например: «на три минуты четырнадцать секунд».")
+        if single and parse_level(single.group(1)) is not None:
+            amount = parse_level(single.group(1))
+
+            def resume(answer: str, amount: int = amount or 0) -> Outcome:
+                a = normalize(answer)
+                if re.search(r"\bсекунд\w*\b", a):
+                    return Call("media.seek", {"seconds": amount}, intent="media.seek")
+                if re.search(r"\bминут\w*\b", a):
+                    return Call("media.seek", {"seconds": amount * 60}, intent="media.seek")
+                return Reply("Хорошо, не перематываю.", ok=False)
+
+            return Ask(f"{amount} — это минуты или секунды?", resume)
+        return None
+
+    # ----------------------------------------------------------------- keys
+
+    def _press(self, t: str) -> Outcome | None:
+        m = re.fullmatch(r"(?:нажми|нажать|зажми|жми|нажимай)\s+(?P<keys>.+)", t)
+        if not m:
+            return None
+        keys = parse_keys(m.group("keys"))
+        if keys is None:
+            return Ask("Не поняла, какие клавиши нажать. Скажи, например: «нажми контрол шифт эскейп».")
+        return Call("keys.press", {"keys": keys}, intent="keys.press")
+
+    def _type(self, t: str) -> Outcome | None:
+        m = re.fullmatch(r"(?:напечатай|введи текст|набери текст|набери|впиши)\s+(?P<text>.+)", t)
+        if m:
+            return Call("keys.type", {"text": m.group("text")}, intent="keys.type")
+        return None
+
+    # --------------------------------------------------------------- system
+
+    def _screenshot(self, t: str) -> Outcome | None:
+        if re.search(r"\b(скриншот\w*|скрин|заскринь|снимок экрана|сфоткай экран|снимок с экрана)\b", t) and not re.match(
+                r"(?:как|почему|зачем|что такое|где|найди|поищи|загугли|погугли)\b", t):
+            return Call("system.screenshot", intent="system.screenshot")
+        return None
+
+    def _lock(self, t: str) -> Outcome | None:
+        if re.fullmatch(r"(?:заблокируй|заблокировать|блокировка)(?:\s+(?:мой\s+)?(?:компьютер|экран|комп|пк|ноутбук))?", t):
+            return Call("system.lock", intent="system.lock")
+        return None
+
+    def _load(self, t: str) -> Outcome | None:
+        if re.search(
+            r"\b(что|кто)\s+(грузит|нагружает|тормозит|ест)\b|\bзагрузк\w*\s+(процессора|компьютера|цп)\b"
+            r"|\bпочему (компьютер|комп) тормозит\b",
+            t,
+        ):
+            return Call("system.load", intent="system.load")
+        return None
+
+    # -------------------------------------------------------------- windows
+
+    def _windows(self, t: str) -> Outcome | None:
+        if re.fullmatch(r"(?:сверни все(?:\s+окна)?|покажи рабочий стол|на рабочий стол)", t):
+            return Call("windows.show_desktop", intent="windows.show_desktop")
+        if re.fullmatch(r"сверни(?:\s+(?:окно|это окно|это))?", t):
+            return Call("windows.minimize", intent="windows.minimize")
+        if re.fullmatch(r"(?:разверни|раскрой)(?:\s+(?:окно|это окно|на весь экран))?", t):
+            return Call("windows.maximize", intent="windows.maximize")
+        if re.fullmatch(r"закрой(?:\s+(?:окно|это окно|это))", t):
+            return Call("windows.close", intent="windows.close")
+        if re.fullmatch(
+            r"(?:переключи(?:сь)?|смени|перейди)(?:\s+на)?\s+(?:следующее|другое)?\s*окно|следующее окно|другое окно", t
+        ):
+            return Call("windows.switch", intent="windows.switch")
+        return None
+
+    def _tabs(self, t: str) -> Outcome | None:
+        if re.fullmatch(r"(?:открой\s+)?нов\w+\s+вкладк\w*", t):
+            return Call("keys.press", {"keys": ["ctrl", "t"]}, intent="tab.new")
+        if re.fullmatch(r"закрой\s+(?:эту\s+)?вкладк\w*", t):
+            return Call("keys.press", {"keys": ["ctrl", "w"]}, intent="tab.close")
+        if re.fullmatch(r"(?:следующ\w+\s+вкладк\w*|переключи(?:сь)?\s+вкладк\w*)", t):
+            return Call("keys.press", {"keys": ["ctrl", "tab"]}, intent="tab.next")
+        if re.fullmatch(r"(?:предыдущ\w+\s+вкладк\w*)", t):
+            return Call("keys.press", {"keys": ["ctrl", "shift", "tab"]}, intent="tab.previous")
+        if re.fullmatch(r"(?:верни|восстанови)\s+(?:закрыт\w+\s+)?вкладк\w*(?:\s+обратно)?|открой\s+закрыт\w+\s+вкладк\w*", t):
+            return Call("keys.press", {"keys": ["ctrl", "shift", "t"]}, intent="tab.reopen")
+        if re.fullmatch(r"(?:обнови|перезагрузи)(?:\s+(?:страницу|вкладку))?", t):
+            return Call("keys.press", {"keys": ["f5"]}, intent="tab.reload")
+        return None
+
+    def _scroll(self, t: str) -> Outcome | None:
+        m = re.fullmatch(r"(?:прокрути|листай|пролистай|скролль)(?:\s+(?:страницу|вниз|вверх|наверх|ниже|выше|в самый низ|в самый верх|в начало|в конец))*", t)
+        if not m:
+            return None
+        if re.search(r"\b(в самый верх|в начало)\b", t):
+            return Call("keys.press", {"keys": ["home"]}, intent="scroll.top")
+        if re.search(r"\b(в самый низ|в конец)\b", t):
+            return Call("keys.press", {"keys": ["end"]}, intent="scroll.bottom")
+        up = bool(re.search(r"\b(вверх|наверх|выше)\b", t))
+        return Call("keys.scroll", {"direction": "up" if up else "down"}, intent="scroll")
+
+    # ------------------------------------------------------------- telegram
+
+    def _telegram(self, t: str) -> Outcome | None:
+        m = re.fullmatch(
+            r"(?:напиши|отправь|написать|отправить)\s+(?:в\s+)?(?:телеграм\w*|телеге|тг|телегу)\s+"
+            r"(?:в\s+чат\s+|чат\s+|контакту\s+)?(?P<chat>\S+)\s+(?P<text>.+)",
+            t,
+        ) or re.fullmatch(
+            r"(?:напиши|отправь)\s+(?P<chat>\S+)\s+в\s+(?:телеграм\w*|телеге|тг)\s+(?P<text>.+)", t
+        )
+        if m:
+            return Call("telegram.send", {"chat": m.group("chat"), "text": m.group("text")}, intent="telegram.send")
+        return None
+
+    def _telegram_chat(self, t: str) -> Outcome | None:
+        tg = r"(?:телеграм\w*|телеге|телегу|тг)"
+        m = re.fullmatch(
+            rf"(?:открой|покажи|перейди в|зайди в)\s+(?:чат|переписку|диалог)\s+(?:с\s+|со\s+)?(?P<chat>.+?)(?:\s+в\s+{tg})?", t
+        ) or re.fullmatch(rf"(?:открой|зайди|перейди)\s+(?:в\s+)?{tg}\s+(?:в\s+)?(?:чат\s+|к\s+)?(?:с\s+)?(?P<chat>.+)", t)
+        if m and m.group("chat").strip():
+            return Call("telegram.open_chat", {"chat": m.group("chat").strip()}, intent="telegram.open_chat")
+        return None
+
+    # ---------------------------------------------------------------- music
+
+    def _music(self, t: str) -> Outcome | None:
+        ym = r"(?:яндекс\s*музык\w*|яндексе)"
+        if re.fullmatch(rf"(?:включи|поставь|запусти|давай)\s+(?:мою\s+(?:волну|ванну)|волну|ванну)(?:\s+(?:в|на)\s+{ym})?", t):
+            return Call("music.wave", intent="music.wave")
+        m = re.fullmatch(rf"(?:включи|поставь|запусти|найди|играй|сыграй)\s+(?:в|на)\s+{ym}\s+(?P<q>.+)", t) or re.fullmatch(
+            rf"(?:включи|поставь|запусти|найди|играй|сыграй)\s+(?P<q>.+?)\s+(?:в|на)\s+{ym}", t
+        )
+        if m:
+            query = re.sub(rf"^{_MEDIA}\s+", "", m.group("q")) or m.group("q")
+            return Call("music.play", {"query": query}, intent="music.play")
+        # "поставь музыку имэджин драгонс", "поставь Imagine Dragons", "play Believer": any verb of playing
+        if re.fullmatch(r"play\s+(?:some\s+|the\s+)?(?:music|song|track)", t):
+            return Call("media.play", intent="media.play")
+        m = re.fullmatch(
+            r"(?:поставь|запусти|сыграй|играй|давай|play)\s+(?:мне\s+)?(?:(?P<noun>музыку|песню|песенку|трек|композицию|music|song)\s+)?(?P<q>.+)", t)
+        if not m:
+            return None
+        query, noun = m.group("q"), m.group("noun")
+        if re.fullmatch(r"(?:по)?(?:громче|тише)|быстрее|медленнее|дальше|заново|снова|сначала|обратно|ещ[её] раз", query):
+            return None
+        if self.resolver.resolve(query) is not None:
+            return None  # a program, a site or a shortcut of the user's: not a song
+        if not noun and not (re.search("[a-zA-Z]", query) or (self.entities is not None and self.entities.knows(query))):
+            return None  # "поставь" alone with a Russian word is not enough to call it a song
+        on_youtube = re.fullmatch(r"(?P<q>.+?)\s+(?:на|в)\s+(?:ютуб\w*|youtube)", query)
+        if on_youtube:  # "поставь музыку astra на youtube": said where, so there
+            return Call("web.youtube", {"query": on_youtube.group("q"), "play": True}, intent="web.youtube.play")
+        if self.music == "yandex":
+            return Call("music.play", {"query": query}, intent="music.play")
+        return Call("web.youtube", {"query": query, "play": True}, intent="web.youtube.play")
+
+    # ------------------------------------------------------------------ web
+
+    def _youtube(self, t: str) -> Outcome | None:
+        m = re.fullmatch(
+            r"(?:найди|поищи|включи|открой|поставь|покажи|запусти)\s+(?:на|в)\s+(?:ютуб\w*|youtube)\s+(?P<q>.+)", t
+        ) or re.fullmatch(
+            r"(?:найди|поищи|включи|открой|поставь|покажи|запусти)\s+(?P<q>.+?)\s+(?:на|в)\s+(?:ютуб\w*|youtube)", t
+        )
+        if m:
+            return Call("web.youtube", {"query": m.group("q")}, intent="web.youtube")
+        return None
+
+    def _search(self, t: str) -> Outcome | None:
+        t = re.sub(r"^(?:открой|запусти)\s+(?:браузер|интернет)\s+и\s+(?=(?:найди|поищи|загугли))", "", t)  # "открой браузер и найди X"
+        m = re.fullmatch(
+            r"(?:найди|поищи|погугли|загугли|ищи|найти)(?:\s+(?:в|по)\s+(?:интернете|гуглу|гугле|google|яндексе|сети))?"
+            r"(?:\s+(?:информацию|инфу)\s+(?:про|о|об))?\s+(?P<q>.+)",
+            t,
+        ) or re.fullmatch(r"(?:что такое|кто такой|кто такая)\s+(?P<q>.+)\s+(?:в интернете|в гугле)", t)
+        if not m or re.match(r"(?:файл|папк)", m.group("q")):
+            return None
+        # "... в гугле" says where, it is not part of what is searched for
+        query = re.sub(r"\s+(?:в|на|через)\s+(?:гугле|гугл|google|интернете|яндексе|поисковике)$", "", m.group("q")).strip()
+        return Call("web.search", {"query": query or m.group("q")}, intent="web.search")
+
+    # ---------------------------------------------------------------- files
+
+    def _create_folder(self, t: str) -> Outcome | None:
+        m = re.fullmatch(
+            r"(?:создай|сделай)\s+(?:новую\s+)?папку(?:\s+(?:с названием|под названием|названием)?\s*(?P<name>.+?))?"
+            r"(?:\s+на\s+рабочем\s+столе)?",
+            t,
+        )
+        if m:
+            name = (m.group("name") or "Новая папка").strip()
+            return Call("files.create_folder", {"name": name}, intent="files.create_folder")
+        return None
+
+    # --------------------------------------------------------- open / close
+
+    def _open(self, t: str) -> Outcome | None:
+        m = re.fullmatch(rf"{_OPEN}\s+(?:мне\s+)?(?:папку\s+|программу\s+|приложение\s+|сайт\s+)?(?P<name>.+)", t)
+        play = re.fullmatch(r"включи\s+(?P<name>.+)", t)
+        if not m and not play:
+            return None
+        name = (m or play).group("name").strip()  # type: ignore[union-attr]
+        target = self.resolver.resolve(name)
+        if target is None and len(name.split()) > 4 and not play:
+            return None  # a sentence, not the name of a program: not ours to claim as "not found"
+        if target is not None:
+            tool = {"url": "web.open", "app": "apps.open", "folder": "files.open_folder", "uri": "apps.open_uri"}[
+                target.kind
+            ]
+            return Call(tool, {"value": target.value, "label": target.label}, intent="open")
+        if play and getattr(self, "_guessing", True):
+            # "включи <что-то неизвестное>" is almost always a song or a video: a song goes to the
+            # music app when there is one, a video ("включи видео про котов") to YouTube.
+            video = re.match(r"(?:видео|ролик\w*|клип\w*|фильм\w*|стрим\w*)\s+", name)
+            query = re.sub(rf"^{_MEDIA}\s+", "", name) or name
+            if self.music == "yandex" and not video:
+                return Call("music.play", {"query": query}, intent="music.play")
+            return Call("web.youtube", {"query": query, "play": True}, intent="web.youtube.play")
+        return Reply(f"Не нашла «{name}» среди программ, сайтов и папок.", ok=False)
+
+    def _close(self, t: str) -> Outcome | None:
+        m = re.fullmatch(rf"{_CLOSE}\s+(?:программу\s+|приложение\s+)?(?P<name>.+)", t) or re.fullmatch(
+            r"выключи\s+(?P<name>.+)", t
+        )
+        if not m:
+            return None
+        name = m.group("name").strip()
+        target = self.resolver.resolve(name)
+        if target is not None and target.kind == "app":
+            return Call("apps.close", {"value": target.value, "label": target.label}, intent="close")
+        return Reply(f"Не нашла программу «{name}».", ok=False)

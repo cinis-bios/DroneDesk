@@ -1,0 +1,256 @@
+"""Settings: one JSON file, one source of truth, never silently reset.
+
+The voice section is the fix for NORI 1's voice substitution: the TTS engine
+and the exact model file live here and nowhere else, and there is no
+automatic fallback - a missing voice is an error the user sees, not a cue to
+pick some other voice.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import shutil
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+log = logging.getLogger("nori.config")
+
+APP_DIR = Path(__file__).resolve().parents[1]
+MODELS_DIR = APP_DIR / "models"
+
+
+def repair_paths(settings: "Settings", exists=os.path.exists) -> list[str]:
+    """The settings file keeps the full path of every model, so a program folder that was moved (or copied to another
+    computer along with its data) pointed at models that are not there any more. A path that is gone, while the same
+    model sits where this installation keeps it, is taken from there. Returns what was changed."""
+    changed: list[str] = []
+    for section, names in (("voice", ("model_path", "rvc_python", "xtts_python", "xtts_model_dir")), ("stt", ("model_path", "qwen_model_path", "english_model_path"))):
+        current, fresh = getattr(settings, section), type(getattr(settings, section))()
+        for name in names:
+            stored, default = getattr(current, name), getattr(fresh, name)
+            if stored and stored != default and not exists(stored) and exists(default):
+                setattr(current, name, default)
+                changed.append(f"{section}.{name}")
+                log.warning("%s.%s: %s is gone, using %s", section, name, stored, default)
+    return changed
+
+
+def data_dir() -> Path:
+    base = os.environ.get("NORI_DATA_DIR") or os.path.join(os.environ.get("APPDATA", str(Path.home())), "NORI2")
+    path = Path(base)
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+@dataclass
+class VoiceConfig:
+    backend: str = "piper"  # "piper" | "rvc" (Piper re-voiced) | "xtts" (XTTS-v2); there is deliberately no "auto"
+    model_path: str = str(MODELS_DIR / "piper" / "ru_RU-dmitri-medium.onnx")
+    language: str = "ru_RU"
+    speed: float = 1.0  # 1.0 = model default; >1 faster (maps to Piper length_scale = 1/speed)
+    volume: float = 1.0  # 0..1, applied to samples before playback
+    quiet: bool = False  # answers only in the bubble; a timer or an alarm is still said aloud
+    allow_fallback: bool = False  # kept explicit so nobody "helpfully" adds one later
+    # backend "rvc": Piper speaks (model_path above is the base voice) and an RVC model re-voices it.
+    rvc_model_dir: str = str(MODELS_DIR / "rvc" / "uzi")  # holds the .pth and .index of the character voice
+    rvc_python: str = str(APP_DIR / ".venv-rvc" / "Scripts" / "python.exe")  # the environment with torch
+    rvc_pitch: int = 3  # semitones up from the base voice (a male base voice -> Uzi measured at ~233 Hz)
+    rvc_threads: int = 6
+    # backend "xtts": XTTS-v2 speaks in the drone's voice (models/voices/<id>/ref.wav). Its own environment, like RVC's.
+    xtts_python: str = str(APP_DIR / ".venv-xtts" / "Scripts" / "python.exe")
+    xtts_model_dir: str = str(MODELS_DIR / "xtts")
+    xtts_threads: int = 6
+    xtts_temperature: float = 0.65
+    # The model and pitch follow the active character (nori/characters.py); this table only overrides her pitch,
+    # {"v": 5}: semitones, for tuning by ear without touching the code.
+    rvc_pitch_by_character: dict = field(default_factory=dict)
+
+
+@dataclass
+class SttConfig:
+    backend: str = "gigaam"  # "gigaam" (GigaAM-Multilingual + Whisper second reader) or "qwen" (Qwen3-ASR-1.7B alone)
+    qwen_model_path: str = str(MODELS_DIR / "qwen3-asr-17")
+    qwen_language: str = ""  # "" = the model decides per phrase; "Russian" forces it
+    # Tell the model which words to expect (speech/qwen_asr.py). Off: measured on natural voices it helps little (commands 95 ->
+    # 98 of 105, names 20 -> 21 of 30) and costs almost a second on every phrase. Try it if she mishears your commands.
+    qwen_hint: bool = False
+    model_path: str = str(MODELS_DIR / "gigaam-ml")
+    input_device: str | None = None  # None = Windows default microphone
+    sensitivity: int = 85  # 0..100; lower ignores quiet background sound
+    diagnostic: bool = False  # hearing check: show what was heard and understood, execute nothing
+    english_pass: bool = True  # Whisper reads phrases where GigaAM doubts words (English names in a Russian sentence)
+    english_model_path: str = str(MODELS_DIR / "whisper-ov")
+    english_device: str = "GPU"  # OpenVINO device: the Iris Xe; "CPU" is ~4x slower
+
+
+@dataclass
+class WakeConfig:
+    # Strong forms are how the small Vosk model actually transcribes "Нори"
+    # (measured); any one of them at the start of a phrase wakes NORI.
+    strong: list[str] = field(default_factory=lambda: ["нори", "норе", "нору", "нора", "норри", "нория"])
+    # Real words Vosk *also* produces for "Нори" - accepted only when the rest of
+    # the phrase is a recognised command, so ordinary speech never wakes NORI.
+    weak: list[str] = field(default_factory=lambda: ["но", "море"])
+    # Ctrl+Alt+Space was measured as already taken by another program on the
+    # target laptop (RegisterHotKey error 1409); N is for NORI.
+    hotkey: str = "ctrl+alt+n"
+    listen_window_s: float = 8.0  # the short follow-up window after an answer
+    # A command that stops at a verb or at a word like "на" ("поставь музыку ...") waits this long for the rest: a pause
+    # in the middle of a sentence is not the end of it. 0 = run at once.
+    continue_window_s: float = 1.5
+    click_window_s: float = 30.0  # how long she listens after a click on the avatar or the hotkey (a click again stops it)
+    # After NORI stops talking the microphone stays deaf this long: the room still rings, the
+    # recogniser finishes phrases late, and her own last word would otherwise come back as a "command".
+    echo_guard_s: float = 1.1
+    enabled: bool = True
+    extra: dict = field(default_factory=dict)  # character id -> the user's own extra ways to call her
+    # character id -> the ways the name calibration heard HER name written on the user's voice. Weak forms: they count
+    # only in front of a command that would run, so an ordinary word that a recogniser makes of "Ви" never wakes her alone.
+    learned: dict = field(default_factory=dict)
+    # No keyboard or mouse input for this long, or a locked screen: she goes to sleep (microphone closed) by herself,
+    # and wakes by herself when the user is back. 0 = never (a laptop that is always in use).
+    auto_sleep_minutes: int = 10
+
+
+@dataclass
+class PowerConfig:
+    saver: bool = True  # on a low battery she listens only after a click or the hotkey (nori/power.py)
+    below_percent: int = 20  # "low": at or below this, and not plugged in
+
+
+@dataclass
+class CalendarConfig:
+    remind_minutes: int = 10  # how long before a meeting she says so
+    # Calendars to read (read-only): a path to an .ics file or an address, e.g. the "private address in iCal format" of a
+    # Google calendar. The address is a secret of the user's: it stays in this file and goes nowhere else.
+    ics: list = field(default_factory=list)
+
+
+@dataclass
+class AiConfig:
+    enabled: bool = True
+    backend: str = "ollama"
+    url: str = "http://127.0.0.1:11434"
+    model: str = "granite4.1:3b"
+    max_tokens: int = 90  # a voice answer longer than two sentences is a monologue (and takes long to voice)
+    remember_chat: bool = True  # the last exchanges with the model stay in chat.json between runs
+    timeout_s: float = 90.0
+
+
+@dataclass
+class UiConfig:
+    x: int | None = None
+    y: int | None = None
+    size: int = 150  # avatar width in pixels (a layered character is shown at least 170 wide)
+    avatar: str = "uzi"  # folder under <data>/avatar holding the layered character
+    animation: str = "full"  # "enhanced" | "full" | "reduced" | "off"
+    always_on_top: bool = True
+    show_bubble: bool = True
+    character: str = ""  # which drone (characters.py); "" = derived from `avatar` (settings from before the roster)
+    easter_eggs: bool = True  # small surprises in her own manner (nori/eggs.py)
+    intro_seen: bool = False  # the startup intro and drone selection run once; the tray reopens them
+
+
+@dataclass
+class Settings:
+    voice: VoiceConfig = field(default_factory=VoiceConfig)
+    stt: SttConfig = field(default_factory=SttConfig)
+    wake: WakeConfig = field(default_factory=WakeConfig)
+    ai: AiConfig = field(default_factory=AiConfig)
+    ui: UiConfig = field(default_factory=UiConfig)
+    power: PowerConfig = field(default_factory=PowerConfig)
+    calendar: CalendarConfig = field(default_factory=CalendarConfig)
+    memory_enabled: bool = True
+    start_with_windows: bool = False
+    version: int = 1
+
+    # ---------------------------------------------------------- persistence
+
+    @classmethod
+    def path(cls) -> Path:
+        return data_dir() / "settings.json"
+
+    @classmethod
+    def load(cls) -> "Settings":
+        path = cls.path()
+        if not path.exists():
+            settings = cls()
+            settings._migrate_from_nori1()
+            settings._pick_recogniser()
+            settings.save()
+            return settings
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as error:
+            # Never overwrite an unreadable file: keep it for the user, start from defaults.
+            backup = path.with_suffix(f".broken-{int(time.time())}.json")
+            shutil.copy2(path, backup)
+            log.error("settings unreadable (%s), kept a copy at %s", error, backup)
+            return cls()
+        if not isinstance(raw, dict):
+            backup = path.with_suffix(f".broken-{int(time.time())}.json")
+            shutil.copy2(path, backup)
+            log.error("settings are not an object, kept a copy at %s", backup)
+            return cls()
+        return cls._from_dict(raw)
+
+    @classmethod
+    def _from_dict(cls, raw: dict) -> "Settings":
+        def section(kind, key):
+            values = dict(raw.get(key) or {})
+            if key == "stt" and values.get("backend") not in ("gigaam", "qwen"):
+                # a settings file from the Vosk days: keep the microphone choice, take the new recogniser
+                values = {k: v for k, v in values.items() if k in ("input_device", "sensitivity", "diagnostic")}
+            known = {k: v for k, v in values.items() if k in kind.__dataclass_fields__}
+            return kind(**known)
+
+        top = {k: raw[k] for k in ("memory_enabled", "start_with_windows", "version") if k in raw}
+        settings = cls(
+            voice=section(VoiceConfig, "voice"),
+            stt=section(SttConfig, "stt"),
+            wake=section(WakeConfig, "wake"),
+            ai=section(AiConfig, "ai"),
+            ui=section(UiConfig, "ui"),
+            power=section(PowerConfig, "power"),
+            calendar=section(CalendarConfig, "calendar"),
+            **top,
+        )
+        repair_paths(settings)
+        return settings
+
+    def _pick_recogniser(self) -> None:
+        """A first run (no settings file yet): the recogniser that is actually installed. Qwen3-ASR is the one this
+        program was tuned on; GigaAM is what remains when only it was installed (setup_models.py asks which)."""
+        from .speech import qwen_asr
+
+        if qwen_asr.available(self.stt.qwen_model_path):
+            self.stt.backend, self.stt.qwen_language = "qwen", "Russian"
+
+    def _migrate_from_nori1(self) -> None:
+        """First run only: carry over NORI 1's local-model choice from nori/.env.
+
+        Reads exactly two non-secret keys. That file also holds API keys; they
+        are never read, copied or used - NORI 2 has no cloud providers at all.
+        """
+        env = APP_DIR.parent / "nori" / ".env"
+        if not env.is_file():
+            return
+        try:
+            for line in env.read_text(encoding="utf-8").splitlines():
+                key, _, value = line.partition("=")
+                key, value = key.strip(), value.strip().strip('"')
+                if key == "OLLAMA_MODEL" and value:
+                    self.ai.model = value
+                elif key == "OLLAMA_BASE_URL" and value.startswith(("http://127.0.0.1", "http://localhost")):
+                    self.ai.url = value
+        except OSError:
+            pass
+
+    def save(self) -> None:
+        path = self.path()
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, path)

@@ -1,0 +1,61 @@
+# Python environments and caches
+.venv/
+.venv-rvc/
+.venv-xtts/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Models, voices and recordings: large, and mostly somebody else's (see THIRD_PARTY_NOTICES.md). Installed by setup.bat or by hand.
+models/
+voice-samples/
+voice-cache*/
+*.pth
+*.onnx
+*.npy
+*.wav
+*.mp3
+*.part
+
+# Character artwork and fonts: not redistributable (see THIRD_PARTY_NOTICES.md)
+*.pngRemix
+*.rar
+*.zip
+*.ttf
+*.otf
+*.ttc
+/avatar/
+
+# The user's own data: DroneDesk keeps it in %APPDATA%\NORI2, never in the project. Excluded in case it is ever copied here.
+NORI2/
+settings*.json
+aliases.json
+entities.json
+knowledge.json
+chat.json
+timers.json
+schedule.json
+apps-cache.json
+*.broken-*.json
+*.log
+nori.lock
+
+# Secrets and local configuration
+.env
+.env.*
+*.key
+*.pem
+secrets*
+
+# Notes written for the project owner, not for the public repository
+docs/internal/
+
+# Editors and the operating system
+.idea/
+.vscode/
+Thumbs.db
+desktop.ini
+.DS_Store

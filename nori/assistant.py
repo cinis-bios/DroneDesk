@@ -1,0 +1,1149 @@
+"""The assistant: one state machine from heard text to spoken result.
+
+    Спит ──(горячая клавиша / клик)──► Слушаю ◄──(имя «Нори»)── Жду обращения
+                                          │
+                     команда ─► Выполняю ─┤─► Говорю ─► Слушаю (короткое окно) ─► Жду обращения
+                     не команда ─► Думаю ─┘
+
+Qt-free on purpose: the UI subscribes through the Ui protocol, speech and
+recognition are injected, so every transition is testable with fakes.
+Heavy work (tools, the LLM) runs on one worker thread; the microphone
+thread only ever enqueues.
+"""
+
+from __future__ import annotations
+
+import difflib
+import logging
+import queue
+import re
+import threading
+import time
+from enum import Enum
+from typing import Any, Callable, Protocol
+
+from .ai import LocalAI, Proposal
+from .calibration import MAX_LEARNED, NameCalibration
+from .commands.engine import Ask, Call, Compound, Engine, NoMatch, Reply
+from .commands.repair import repair
+from .commands.normalize import normalize
+from .config import Settings
+from .idle import presence as _presence
+from .tools.base import Registry, Result, Risk
+
+log = logging.getLogger("nori.assistant")
+
+
+class State(Enum):
+    OFF = "Отключён"
+    SLEEPING = "Сплю"
+    WAITING = "Жду обращения"
+    LISTENING = "Слушаю..."
+    THINKING = "Думаю..."
+    EXECUTING = "Выполняю команду..."
+    SPEAKING = "Говорю"
+    ERROR = "Ошибка"
+
+
+class Ui(Protocol):
+    def state_changed(self, state: State) -> None: ...
+
+    def bubble(self, text: str, kind: str) -> None: ...  # kind: heard|partial|reply|status|error|success
+
+
+class SpeakerLike(Protocol):
+    speaking: bool
+    current_text: str
+
+    def say(self, text: str, append: bool = False) -> None: ...
+
+    def stop(self) -> None: ...
+
+
+class ListenerLike(Protocol):
+    def open_mic(self) -> None: ...
+
+    def close_mic(self) -> None: ...
+
+    def reset(self) -> None: ...
+
+
+_YES = re.compile(r"^(да|ага|угу|конечно|давай|отправляй|отправь|подтверждаю|верно|точно|yes)\b")
+_NO = re.compile(r"^(нет|не надо|не нужно|отмена|отмени|не отправляй|стоп|не)\b")
+_NEGATION = re.compile(r"\b(?:нет|не|ни|отмена|отмени|стоп|потом|позже|подожди)\b")
+
+
+def is_yes(norm: str) -> bool:
+    """A clear yes. "да нет", "ага, не надо", "давай потом" start like one and are not; nor is a long sentence that happens to."""
+    return bool(_YES.match(norm)) and not _NEGATION.search(norm) and len(norm.split()) <= 3
+
+
+# The model may open the browser only when the user said so. Anything else it makes of a phrase (the room, a video that is
+# playing, a half-heard sentence) used to become a Google tab each, and a video's own speech then caused the next one.
+_WEB_TOOLS = frozenset({"web.search", "web.youtube", "web.open"})
+_ASKED_FOR_THE_WEB = re.compile(r"\b(?:найди|найти|поищи|ищи|погугли|загугли|(?:по|за)?гугл\w*|открой|откройте|запусти|включи|поставь|покажи|"
+                                r"ютуб\w*|youtube|в интернете|в сети|в браузере)\b")
+
+
+_STOP_WORDS = re.compile(r"^(стоп|хватит|замолчи|молчи|помолчи|тихо|достаточно)$")
+# Conjunctions, particles and pronouns that stand in front of a verb in ordinary speech ("и открой", "а включи"): a
+# recogniser may well write a name as one of them, but as a way to call her they would wake her in a conversation.
+# Prepositions ("для") are not here: nothing in ordinary speech puts one straight in front of a command.
+_FUNCTION_WORDS = frozenset("и а но да не ну вот так же бы ли или что как это то мне нам вам его ее их там тут все уже еще "
+                            "я ты он она оно мы они".split())
+# Words that are not commands alone but start one ("открой" + "ютуб"): a name must not be one of them.
+_COMMAND_PROBES = ("ютуб", "телеграм", "музыку", "паузу", "громче", "тише", "скриншот")
+
+# Ordinary words both recognisers write for "нори" (measured). They count as her name only in front of a
+# phrase that is a real command, so everyday speech with these words never wakes her (settings files
+# saved earlier keep their own lists, so these are added in code).
+_MISHEARD_NAME = frozenset({"ноль", "норы", "моря", "нури", "норю", "норри", "нарой", "мари", "нари", "нэри", "мори", "норе"})
+
+# A short word that begins like her name ("нои", "нови", "нуре", "ноли"): the recognisers' typical
+# misreadings. Counted only in front of a real command (the weak path), never on its own.
+_NAME_SHAPED = re.compile(r"н[оуи][а-яё]{0,4}")
+
+VOICE_WAIT_S = 90  # a timer that is due waits this long after the start for the voice to load
+
+HELP_TEXT = (
+    "Я умею открывать программы, сайты и папки, управлять музыкой и видео, громкостью и окнами, "
+    "нажимать клавиши, делать скриншоты и запоминать твои названия. "
+    "Ещё ставлю таймеры, напоминания и будильник, считаю, говорю заряд батареи, повторяю сказанное "
+    "и выключаю компьютер, если подтвердишь. "
+    "Скажи, например: Нори, открой ютуб."
+)
+
+
+class Assistant:
+    def __init__(self, settings: Settings, engine: Engine, registry: Registry, speaker: SpeakerLike,
+                 listener: ListenerLike | None, ui: Ui, ai: LocalAI | None = None,
+                 clock: Callable[[], float] = time.time, threaded: bool = True, latinizer=None, entities=None, presence=None,
+                 timers=None, schedule=None) -> None:
+        self.settings = settings
+        self.engine = engine
+        self.registry = registry
+        self.speaker = speaker
+        self.listener = listener
+        self.ui = ui
+        self.ai = ai
+        from .characters import current  # the chosen drone's words around commands (never the commands themselves)
+        self.character = current(settings.ui.character, settings.ui.avatar)
+        self._presence = presence or (_presence if threaded else (lambda: (0.0, False)))  # () -> (seconds idle, session locked); a fake in tests
+        self._presence_checked = 0.0
+        self._held: tuple[str, float, dict] | None = None  # a command that may not be over: (text so far, until, doubtful)
+        self._last_submit: tuple[str, float] = ("", -1e9)  # the same command twice in a row is one command
+        self._auto_slept = False  # asleep because nobody was there: wakes by itself when the user is back
+        self._manual_sleep = False  # asleep because the user said so: the charger being plugged in does not wake her
+        self.power_saver = False  # low battery: no listening for the name, only after a click or the hotkey
+        self.calibration: NameCalibration | None = None  # the name calibration in progress: it takes every phrase
+        self.timers = timers  # timers.TimerBook: what falls due is announced from tick()
+        self.schedule = schedule  # schedule.Schedule: meetings and repeating reminders, announced the same way
+        self._born = clock()
+        self._resume: State | None = None  # an announcement from sleep: the state to go back to when it is said
+        self._last_spoken = ""  # for "повтори"
+        self._say_first = ""  # what the earlier parts of a compound command answered
+        self._job_epoch = 0  # bumped by sleep(): a command begun under an older one is cancelled
+        self._running_epoch = 0
+        self.entities = entities  # known names and their spellings (entities.py): stage 4 of the pipeline
+        self.on_character = None  # set by the application: (character id) -> load her avatar and persona
+        self.on_event = None  # set by the application: (kind) -> the character reacts (timer | alarm | charge)
+        self.on_settings = None  # set by the application: a setting changed by voice, save it
+        self.on_quiet = None  # set by the application: (on) -> save the setting, tick the menu
+        self.latinizer = latinizer  # puts English words heard in Russian letters back into Latin (latinize.py)
+        self.clock = clock
+        self.state = State.SLEEPING
+        self.awake_until = 0.0
+        self._pending_confirm: Call | None = None
+        self._pending_ask: Ask | None = None
+        self._cancel_ai = threading.Event()
+        self._jobs: queue.Queue[tuple[str, dict] | None] = queue.Queue(maxsize=4)
+        self._threaded = threaded
+        self.last_result: Result | None = None
+        self._lock = threading.RLock()
+        self._entered = clock()  # when the current state began: the watchdog measures from here
+        self._generating = False  # the local model is still producing sentences
+        self._last_busy = -1e9  # last moment anything was being said (for the deaf tail)
+        self._listening_shown = False  # "Слушаю..." already shown for this listening spell
+        self._heard: tuple[str, dict] = ("", {})  # the last command as heard, with its word readings: for a retry
+        self._readings = ("", "")  # the last phrase as the live and the second recogniser read it (hearing check)
+        self._recent_said: list[tuple[float, str]] = []  # (when, text) of her own recent speech
+        if threaded:
+            threading.Thread(target=self._work, name="nori-worker", daemon=True).start()
+
+    # ================================================================ state
+
+    def _set(self, state: State) -> None:
+        with self._lock:
+            if state is self.state:
+                return
+            self._listening_shown = False
+            if state is not State.SPEAKING:
+                self._resume = None  # whatever happens next, the announcement's way back no longer applies
+            if state in (State.WAITING, State.SLEEPING):
+                # Back to rest: a question left open must not stay armed ("да" after she wakes is not an answer to it).
+                self._pending_confirm = self._pending_ask = None
+            log.info("state %s -> %s", self.state.name, state.name)
+            self.state = state
+            self._entered = self.clock()
+        self.ui.state_changed(state)
+
+    def _speech_busy(self) -> bool:
+        """Is anything still being said or waiting to be said?"""
+        return bool(getattr(self.speaker, "busy", self.speaker.speaking))
+
+    def is_deaf(self) -> bool:
+        """Should the microphone hear nothing right now? True while NORI talks (or is about to,
+        or is still composing an answer) and for `echo_guard_s` afterwards. Called from the
+        recogniser thread, so it only reads."""
+        now = self.clock()
+        if self._speech_busy() or self._generating:
+            self._last_busy = now
+            return True
+        return now < self._last_busy + self.settings.wake.echo_guard_s
+
+    def _speak(self, text: str, append: bool = False, force: bool = False) -> None:
+        """Every word NORI says goes through here, so what she said can be recognised if it comes back. In quiet mode
+        nothing is said (the bubble has it), unless `force`: a timer or an alarm."""
+        self._last_spoken = f"{self._last_spoken} {text}".strip() if append else text  # "повтори" repeats it, aloud or not
+        if self.settings.voice.quiet and not force:
+            return
+        now = self.clock()
+        self._recent_said = [(t, s) for t, s in self._recent_said if now - t < 15][-6:] + [(now, text)]
+        self._last_busy = now
+        self.speaker.say(text, append=append)
+
+    @property
+    def last_said(self) -> str:
+        return self._last_spoken
+
+    def _voiced(self, announcing: bool = False) -> bool:
+        """Will a reply actually be heard? False while the voice is loading or missing, and in quiet mode (a timer's
+        announcement, `announcing`, is said aloud anyway)."""
+        if self.settings.voice.quiet and not announcing:
+            return False
+        return bool(getattr(self.speaker, "ready", True))
+
+    def _by_name(self) -> bool:
+        """Is she listening for her name (the microphone open all the time)? Not when voice wake is off, and not on a
+        low battery: then only a click or the hotkey opens the microphone, for `click_window_s`."""
+        return self.settings.wake.enabled and not self.power_saver
+
+    def _settle(self) -> None:
+        """Work and speech are over: back to waiting, with the short follow-up window still open."""
+        if self._resume is not None:  # she only said a timer's words from sleep: back to sleep, the microphone stays shut
+            target, self._resume = self._resume, None
+            self.awake_until = 0.0
+            self._set(target)
+            return
+        self.awake_until = self.clock() + self.settings.wake.listen_window_s
+        if self.listener is not None and getattr(self.listener, "mic_open", True) is False:
+            self.listener.open_mic()  # a typed command while she slept: "waiting" with a shut microphone would be a lie
+        self._set(State.WAITING if self._by_name() else State.LISTENING)
+
+    @property
+    def awake(self) -> bool:
+        return self.state in (State.LISTENING, State.THINKING, State.EXECUTING, State.SPEAKING) or (
+            self.clock() < self.awake_until
+        )
+
+    def start(self) -> None:
+        """Begin waiting for the wake word (or, with voice wake off, sleep until the hotkey)."""
+        self._manual_sleep = False
+        if self._by_name() and self.listener is not None:
+            self.listener.open_mic()
+            self._set(State.WAITING)
+        else:
+            if self.listener is not None:
+                self.listener.close_mic()  # she is told to sleep until a click: the microphone goes with it
+            self._set(State.SLEEPING)
+
+    def activate(self) -> None:
+        """Click on the avatar or the hotkey: a switch between two modes.
+
+        Waiting for the name -> listening for a command (no name needed, `click_window_s` long).
+        Listening for a command -> back to waiting for the name."""
+        if self.state is State.LISTENING and not self._pending_confirm and not self._pending_ask:
+            self.awake_until = 0.0
+            self._listening_shown = False
+            self._held = None
+            self._set(State.WAITING if self._by_name() else State.SLEEPING)
+            if not self._by_name() and self.listener is not None:
+                self.listener.close_mic()
+            self.ui.bubble(f"Жду «{self.character.call_name}»." if self._by_name() else "Слушаю только по клику.", "status")
+            return
+        self._manual_sleep = False
+        was_talking = self.speaker.speaking or self._speech_busy() or self.state in (State.SPEAKING, State.ERROR)
+        self._held = None
+        if self.listener is not None:
+            self.listener.open_mic()
+            discard = getattr(self.listener, "discard_heard", None)
+            if discard is not None:
+                discard()  # what was said before the click is not what the click is for
+            if was_talking:
+                self.listener.reset()  # what the microphone caught of her own voice, never what the user is saying
+        self.speaker.stop()
+        self._last_busy = -1e9  # she was just cut off: nothing of hers is left to echo, listen at once
+        self.awake_until = self.clock() + self.settings.wake.click_window_s
+        self._set(State.LISTENING)
+        self._listening_shown = True
+        self.ui.bubble(self.character.line("listening", "Слушаю..."), "status")
+        if self.ai is not None and self.settings.ai.enabled:
+            self.ai.warm_up()
+
+    def sleep(self, automatic: bool = False) -> None:
+        self._auto_slept = automatic
+        self._manual_sleep = not automatic
+        self._cancel_work()
+        self.speaker.stop()
+        self.awake_until = 0.0
+        if self.listener is not None:
+            discard = getattr(self.listener, "discard_heard", None)
+            if discard is not None:
+                discard()  # a task being dictated, or waiting to be read, is cancelled too
+            self.listener.close_mic()
+        self._set(State.SLEEPING)
+
+    def _cancel_work(self) -> None:
+        """Sleep means stop: the commands waiting, the one running and what she was about to ask all end. A tool already
+        started cannot be taken back (a window already closed stays closed), but nothing after it runs and she says nothing."""
+        self._job_epoch += 1
+        self._cancel_ai.set()
+        self._held = None
+        self._pending_confirm = self._pending_ask = None
+        self._say_first = ""
+        try:
+            while True:
+                self._jobs.get_nowait()
+        except queue.Empty:
+            pass
+
+    def _cancelled(self) -> bool:
+        """Was she put to sleep since the command being handled began?"""
+        return self._running_epoch != self._job_epoch
+
+    def wake_up(self) -> None:
+        """Leave sleep without starting to listen for a command (tray: «Проснуться»)."""
+        self.start()
+
+    def set_power_saver(self, on: bool, reason: str = "") -> None:
+        """The battery is low (or Windows asks for saving): stop transcribing everything the room says. She listens only
+        after a click or the hotkey, the way she does with voice wake switched off; when the cause is gone she goes back
+        to waiting for her name, unless the user had put her to sleep or been away."""
+        if on == self.power_saver:
+            return
+        self.power_saver = on
+        log.info("power saver %s (%s)", "on" if on else "off", reason)
+        if not self.settings.wake.enabled or self.calibration is not None:
+            return  # click-only already, or the calibration has the microphone
+        hotkey = self.settings.wake.hotkey.upper()
+        if on:
+            if self.state is State.WAITING:
+                if self.listener is not None:
+                    self.listener.close_mic()
+                self._set(State.SLEEPING)
+            self.ui.bubble(f"{self.character.line('battery_low')} Мало заряда ({reason}): слушаю только по клику или {hotkey}. "
+                           "Подключишь зарядку, и я снова буду слушать по имени.", "status")
+        else:
+            if self.state is State.SLEEPING and not self._manual_sleep and not self._auto_slept:
+                self.start()
+            self._event("charge")
+            self.ui.bubble(f"{self.character.line('battery_ok')} Зарядка есть: снова слушаю по имени «{self.character.call_name}».", "status")
+
+    # ------------------------------------------------------- name calibration
+
+    def annoyed(self) -> None:
+        """Ten clicks in a row on the character (the avatar counts them): she answers in her own words."""
+        from .eggs import egg_line
+
+        line = egg_line(self.character.id, "annoyed") if self.settings.ui.easter_eggs else ""
+        if line and self.state not in (State.THINKING, State.EXECUTING) and self.calibration is None:
+            self.ui.bubble(line, "status")
+            if self._voiced():
+                self._speak(line)
+
+    def _event(self, kind: str) -> None:
+        """Something the character should react to with her body (the application plays it): timer, alarm, charge."""
+        if self.on_event is not None:
+            self.on_event(kind)
+
+    def start_name_calibration(self, rounds: int = 3) -> NameCalibration:
+        """The user says the name a few times and the spellings the recogniser gave are learned (calibration.py).
+        Until `end_name_calibration` every phrase goes to the calibration: nothing is run, nothing is answered."""
+        c = self.character
+        self.speaker.stop()
+        self._held = None
+        self._cancel_ai.set()
+        calibration = NameCalibration(c.name, c.call_name, judge=lambda name: self._strip_wake(name)[0],
+                                      would_wake=self._would_wake,
+                                      would_wake_with=lambda forms, text: self._would_wake(text, tuple(forms)),
+                                      rejects=self._unfit_as_name, rounds=rounds)
+        self.calibration = calibration
+        if self.listener is not None:
+            self.listener.open_mic()
+        self.awake_until = self.clock() + 5
+        self._set(State.LISTENING)
+        return calibration
+
+    def end_name_calibration(self) -> None:
+        if self.calibration is None:
+            return
+        self.calibration = None
+        self.awake_until = 0.0
+        self._set(State.WAITING if self._by_name() else State.SLEEPING)
+        if not self._by_name() and self.listener is not None:
+            self.listener.close_mic()
+
+    def apply_name_calibration(self, calibration: NameCalibration) -> list[str]:
+        """Keep what the calibration learned (as weak spellings of the ACTIVE drone). Returns what was added."""
+        store = self.settings.wake.learned
+        if not isinstance(store, dict):
+            store = self.settings.wake.learned = {}
+        known = store.setdefault(self.character.id, [])
+        added = [form for form in calibration.learnable() if form not in known]
+        known.extend(added)
+        del known[:-MAX_LEARNED]
+        return added
+
+    def forget_name_calibration(self) -> None:
+        if isinstance(self.settings.wake.learned, dict):
+            self.settings.wake.learned.pop(self.character.id, None)
+
+    def _would_wake(self, text: str, extra_weak: tuple[str, ...] = ()) -> bool:
+        """Would this phrase, said while she waits, have woken her (the rule on_final applies)?"""
+        strength, rest = self._strip_wake(text, extra_weak)
+        return strength == "strong" or (strength == "weak" and bool(rest) and self._matches(rest))
+
+    def _unfit_as_name(self, form: str) -> str:
+        """Why this spelling may not be learned as a way to call her ("" = it may)."""
+        from .characters import ROSTER
+
+        form = normalize(form)
+        if not form or len(form.split()) > 2:
+            return "слишком длинное для имени"
+        if len(form.replace(" ", "")) < 2:
+            return "одна буква: слишком легко услышать где угодно"
+        if form in _FUNCTION_WORDS:
+            return "слишком обычное слово"
+        for other in ROSTER:
+            if other.id != self.character.id and form in {normalize(w) for w in (other.name, other.id, *other.wake_words,
+                                                                                  *other.aliases, *other.weak_aliases)}:
+                return f"это имя другого дрона ({other.name})"
+        if _STOP_WORDS.match(form) or self._matches(form):
+            return "это обычная команда"
+        if any(self._runnable(f"{form} {probe}") for probe in _COMMAND_PROBES if not self._runnable(probe)):
+            return "это слово начинает команды («открой», «включи»…)"
+        return ""
+
+    def tick(self) -> None:
+        """Called a few times a second by the UI timer. The one place that guarantees NORI
+        always comes back to waiting, whatever events were lost or arrived out of order."""
+        now = self.clock()
+        state = self.state
+        if self.calibration is not None:
+            self.awake_until = now + 5  # the calibration owns the microphone until the dialog ends it
+        self._watch_presence(now)
+        self._check_timers()
+        if self._held is not None and now > self._held[1]:
+            held_text, _until, held_doubtful = self._held
+            self._held = None
+            self.submit(held_text, held_doubtful)  # nothing came after it: it was the whole command
+        if state is State.LISTENING and now >= self.awake_until:
+            if self._pending_confirm is not None:
+                # A question that nobody answered must not stay armed: "да" said an hour later is not an answer to it.
+                self._pending_confirm = None
+                self.ui.bubble("Не услышала подтверждения, отменила.", "status")
+            self._pending_ask = None
+            self._set(State.WAITING if self._by_name() else State.SLEEPING)
+            if not self._by_name() and self.listener is not None:
+                self.listener.close_mic()
+        elif state in (State.SPEAKING, State.ERROR):
+            idle = not self._speech_busy() and not self._generating
+            dwell = 2.0 if state is State.ERROR else 0.8  # an error stays readable even when silent
+            # The hard limit only catches a lost end-of-speech event. It used to be 30 s, which cut
+            # long answers off mid-sentence; while anything is still being said or composed it waits.
+            if (idle and now - self._entered >= dwell) or (idle and now - self._entered > 30) or now - self._entered > 300:
+                self._settle()
+        elif state in (State.THINKING, State.EXECUTING) and now - self._entered > 60:
+            log.warning("%s for over 60 s; giving up", state.name)
+            self._cancel_ai.set()
+            self._finish(Result.fail("Команда выполняется слишком долго, остановила."))
+
+    def _check_timers(self) -> None:
+        """A timer, reminder or alarm fell due: say so. Not while the name calibration has the microphone."""
+        if (self.timers is None and self.schedule is None) or self.calibration is not None:
+            return
+        if not self._voiced(announcing=True) and self.clock() - self._born < VOICE_WAIT_S:
+            return  # just started: a missed reminder is better said aloud once the voice is loaded than lost under the greeting
+        for timer, late in (self.timers.pop_due() if self.timers is not None else ()):
+            lead = self.character.line("timer" if timer.kind == "timer" else timer.kind)  # her own words in front of the fact
+            self._event("alarm" if timer.kind == "alarm" else "timer")
+            self._announce(f"{lead} {timer.announcement(late)}".strip())
+        if self.schedule is not None:
+            for words, late in self.schedule.pop_due():
+                self._event("timer")
+                prefix = "Пока меня не было. " if late > 90 else ""
+                self._announce(f"{self.character.line('reminder')} {prefix}{words}".strip())
+
+    def _announce(self, text: str) -> None:
+        """Words she was asked to say at a set time. Not a command: it opens no microphone and changes nothing she waits
+        for. From sleep she says it and goes back to sleep; while she is busy it is queued behind what she is saying."""
+        log.info("a timer fell due")
+        self.ui.bubble(text, "success")
+        busy = self.state not in (State.SLEEPING, State.WAITING, State.LISTENING) or self._speech_busy() or self._generating
+        self._speak(text, append=busy, force=True)  # a timer is said aloud even in quiet mode
+        if not busy and self._voiced(announcing=True) and self.state in (State.SLEEPING, State.WAITING):
+            asleep = self.state is State.SLEEPING
+            self._set(State.SPEAKING)
+            if asleep:
+                self._resume = State.SLEEPING
+
+    def _watch_presence(self, now: float) -> None:
+        """Automatic sleep: nobody at the keyboard (or the screen is locked) -> close the microphone; back -> wake."""
+        minutes = self.settings.wake.auto_sleep_minutes
+        if minutes <= 0 or now - self._presence_checked < 5:
+            return
+        self._presence_checked = now
+        idle, locked = self._presence()
+        if self.state is State.WAITING and not self._speech_busy() and not self._generating and (locked or idle >= minutes * 60):
+            self.ui.bubble("Сплю: тебя нет за компьютером. Вернёшься, и я проснусь.", "status")
+            self.sleep(automatic=True)
+        elif self.state is State.SLEEPING and self._auto_slept and not locked and idle < 3:
+            log.info("the user is back: waking up")
+            self.start()
+
+    # ============================================================ speech in
+
+    def set_character(self, character) -> None:
+        """Another drone is active: her name (and only hers) wakes the assistant from now on."""
+        self.character = character
+        self._held = None
+
+    def _wake_forms(self, extra_weak: tuple[str, ...] = ()) -> tuple[set[str], set[str]]:
+        """(strong, weak) ways to call the ACTIVE character. Another drone's name is not in either: it does not wake
+        her and never switches her silently (switching is a command: "переключись на Ви")."""
+        c = self.character
+        extra = self.settings.wake.extra.get(c.id, []) if isinstance(self.settings.wake.extra, dict) else []
+        strong = {normalize(w) for w in (*c.wake_words, *c.aliases, *extra) if normalize(w)}
+        weak = {normalize(w) for w in c.weak_aliases}
+        learned = self.settings.wake.learned.get(c.id, []) if isinstance(self.settings.wake.learned, dict) else []
+        weak |= {normalize(w) for w in (*learned, *extra_weak) if normalize(w)}  # what the calibration heard on the user's voice
+        if c.id == "nori":  # the forms measured for "Нори" over the months, and the ones the user typed in settings
+            strong |= {normalize(w) for w in self.settings.wake.strong}
+            weak |= {normalize(w) for w in self.settings.wake.weak} | _MISHEARD_NAME
+        return strong, weak
+
+    def _strip_wake(self, text: str, extra_weak: tuple[str, ...] = ()) -> tuple[str, str]:
+        """Returns (strength, remainder): strength is "strong", "weak" or "". `extra_weak`: spellings to take as known
+        as well (the calibration asks "and if she knew these?")."""
+        words = normalize(text).split()
+        if not words:
+            return "", ""
+        if words[0] in ("эй", "привет", "слушай") and len(words) > 1:
+            words = words[1:]
+        strong, weak = self._wake_forms(extra_weak)
+        if len(words) > 1 and " ".join(words[:2]) in strong:  # "узи дурман, открой ютуб"
+            return "strong", " ".join(words[2:])
+        first, rest = words[0], " ".join(words[1:])
+        nori = self.character.id == "nori"
+        if first in strong or (nori and self._sounds_like_the_name(first)):
+            return "strong", rest
+        for form in strong:  # the name run together with the next word: "норинайди на ютубе", "джейоткрой"
+            if len(form) >= 4 and first.startswith(form) and len(first) > len(form) + 1:
+                return "strong", " ".join([first[len(form):], *words[1:]])
+        if len(words) > 1 and " ".join(words[:2]) in weak:  # "от кого открой ютуб": a name the recogniser made of two words
+            return "weak", " ".join(words[2:])
+        if first in weak or (nori and _NAME_SHAPED.fullmatch(first)):
+            return "weak", rest
+        return "", normalize(text)
+
+    def _sounds_like_the_name(self, word: str) -> bool:
+        """"нор", "норы", "нури": the recognisers write her name a dozen ways. A word this close to
+        "нори" that is not an ordinary word ("нора", "норма", "ноль" are not close enough) counts."""
+        if len(word) < 3 or len(word) > 5 or word in ("нора", "ноль", "норма", "норка", "норд"):
+            return False
+        return difflib.SequenceMatcher(None, word, "нори").ratio() >= 0.8
+
+    def _is_echo(self, text: str) -> bool:
+        """Is this NORI hearing her own voice through the speakers?
+
+        The microphone is deaf while she talks, so this is the second line of defence for what
+        slips through anyway: a phrase that is made only of words she has just said. It does not
+        apply while she is waiting for an answer to her own question, because the answer
+        ("минуты") may legitimately repeat a word of the question."""
+        heard = normalize(text)
+        words = heard.split()
+        if not words:
+            return False
+        now = self.clock()
+        sources = [self.speaker.current_text] if self.speaker.speaking else []
+        if self._pending_ask is None and self._pending_confirm is None:
+            sources += [s for t, s in self._recent_said if now - t < 10]
+        for source in sources:
+            said = normalize(source)
+            if not said:
+                continue
+            if f" {heard} " in f" {said} ":
+                return True
+            known = set(said.split())
+            overlap = sum(1 for w in words if w in known)
+            if len(words) >= 2 and overlap / len(words) >= 0.75:
+                return True
+        return False
+
+    def on_partial(self, text: str) -> None:
+        if self.calibration is not None:
+            self.calibration.partial(text)
+            return
+        if self.state is State.WAITING:
+            strength, _rest = self._strip_wake(text)
+            # Only her name turns listening on. Speech without the name in the short window after a
+            # reply is judged when it is complete (on_final): a video or a person in the room talking
+            # must not light up "Слушаю" and stream its words into the bubble.
+            if strength == "strong":
+                # React the instant the name starts, before the phrase ends.
+                self.awake_until = self.clock() + self.settings.wake.listen_window_s
+                self._set(State.LISTENING)
+                if self.ai is not None and self.settings.ai.enabled:
+                    self.ai.warm_up()
+        # Live text only while she is actually taking a command down (or in the hearing check);
+        # a late partial must never repaint "Слушаю" over a command that is already running.
+        if self.settings.stt.diagnostic and self.state is State.WAITING:
+            self.ui.bubble(text, "partial")
+        elif self.state is State.LISTENING:
+            # The name that woke her is not part of the request: show "Слушаю..." until the
+            # request itself starts, then only the request ("открой ютуб", not "эй нори открой ютуб").
+            strength, rest = self._strip_wake(text)
+            shown = rest if strength else normalize(text)
+            if shown:
+                self.ui.bubble(shown, "partial")
+            elif not self._listening_shown:
+                self._listening_shown = True
+                self.ui.bubble("Слушаю...", "status")
+
+    def _matches(self, text: str) -> bool:
+        return bool(text) and not isinstance(self.engine.match(text), NoMatch)
+
+    def _runnable(self, text: str) -> bool:
+        """Would this text actually run something (not a not-found reply, not a plain question)?"""
+        return bool(text) and isinstance(self.engine.match(text), (Call, Ask))
+
+    def _refine(self, command: str, accurate: str, named: bool) -> str:
+        """The command text to use, given the live recogniser's and the second one's reading.
+
+        The second is far better at words (and at English names), the live one is the one that
+        heard her name. So: the name is judged on the live text; the command is taken from the
+        accurate text, minus the garbled name at its start (the second reading of "нори открой
+        телеграм" is "ноль открой телеграм"). A reading that runs something beats one that does not;
+        when only the live one runs something, the live one is kept."""
+        acc = normalize(accurate)
+        if not acc:
+            return command
+        words = acc.split()
+        if named and len(words) > 1 and not self._runnable(acc):
+            tail = " ".join(words[1:])
+            if self._runnable(tail) or not self._runnable(command):
+                acc = tail  # drop the word where the name was
+        if self._runnable(acc) or not self._runnable(command):
+            return acc
+        return command
+
+    def on_final(self, text: str, accurate: str = "", doubtful: dict | None = None) -> None:
+        if self.state in (State.SLEEPING, State.OFF):
+            return
+        if self._is_echo(text) or (accurate and self._is_echo(accurate)):
+            log.debug("ignored own voice: %r", text)
+            return
+        if self.calibration is not None:
+            self.calibration.hear(text, accurate)  # only the name part of it is ever kept: nothing runs, nothing is said
+            self.awake_until = self.clock() + 5
+            return
+        if self.settings.stt.diagnostic:
+            # Hearing check: whatever was said, show BOTH readings of it, addressed to her or not.
+            log.info("diagnostic: live=%r accurate=%r", text, accurate)
+            self._readings = (text, accurate)
+            if self.state is State.WAITING:
+                self.ui.bubble(f"Услышала: «{text}»", "diag")
+        strength, rest = self._strip_wake(text)
+        norm = normalize(text)
+        # The name is judged on both readings: the second recogniser often hears it when the live
+        # one wrote "ноль" or "но рыба". When it is the one that heard the name, the command comes
+        # from its text with the name already taken off.
+        if strength != "strong" and accurate:
+            acc_strength, acc_rest = self._strip_wake(accurate)
+            if acc_strength == "strong":
+                strength, rest, norm, text, accurate = "strong", acc_rest, normalize(acc_rest), acc_rest, ""
+        if self._held is not None and self.clock() <= self._held[1]:
+            # The user paused in the middle of a command ("поставь музыку ... Astra"): this is the rest of it.
+            held_text, _until, held_doubtful = self._held
+            self._held = None
+            piece = rest if strength else norm
+            if piece:
+                self.awake_until = self.clock() + self.settings.wake.listen_window_s
+                self.submit(f"{held_text} {piece}", {**held_doubtful, **(doubtful or {})})
+                return
+        busy = self.state in (State.THINKING, State.EXECUTING)
+        if self.speaker.speaking or busy or self.state in (State.SPEAKING, State.ERROR):
+            # Barge-in, and the same while a command runs or its result is being told: only the name or an explicit
+            # stop word counts. Anything else is the room, or the user talking over "я не нашла": it used to be
+            # queued and processed after the result, as a second command nobody had given. The one exception is a
+            # real command inside a listening window the user opened (a click), spoken while the last one still
+            # runs: it is queued and runs after it, in order.
+            if _STOP_WORDS.match(norm) or (strength == "strong" and _STOP_WORDS.match(rest or "")):
+                self.speaker.stop()
+                self._cancel_ai.set()
+                self.awake_until = self.clock() + self.settings.wake.listen_window_s
+                self._set(State.LISTENING)
+                return
+            if strength != "strong":
+                follow_up = busy and not self.speaker.speaking and self.clock() < self.awake_until and self._runnable(norm)
+                if not follow_up:
+                    return
+            else:
+                self.speaker.stop()
+                self._cancel_ai.set()
+
+        if self._pending_confirm or self._pending_ask or self.state is not State.WAITING:
+            # She asked a question, or she is explicitly listening (name, hotkey, click).
+            command = rest if strength else norm
+        elif strength == "strong":
+            command = rest
+        elif not strength and self.clock() < self.awake_until and (
+                self._matches(norm) or self._matches(normalize(accurate))):
+            # The follow-up window after a reply accepts a recognisable command without the name
+            # ("открой ютуб" ... "сделай погромче") - but not just any speech: a video or the TV
+            # talking in the background is neither a command nor addressed to her.
+            command = norm
+        elif strength == "weak" and rest and (self._matches(rest) or self._matches(" ".join(normalize(accurate).split()[1:]))):
+            # "но открой телеграм": a weak name only counts in front of a real command.
+            command = rest
+        else:
+            return  # not addressed to NORI: discarded, never stored
+
+        self.awake_until = self.clock() + self.settings.wake.listen_window_s
+        if not command:
+            if self.state in (State.THINKING, State.EXECUTING):
+                return  # a bare "нори" while working changes nothing
+            self._set(State.LISTENING)
+            if not self._listening_shown:
+                self._listening_shown = True
+                self.ui.bubble("Слушаю...", "status")
+            if self.ai is not None and self.settings.ai.enabled:
+                self.ai.warm_up()
+            return
+        command = self._refine(command, accurate, bool(strength))
+        if self._should_hold(command):
+            # "поставь музыку" with nothing after it may be a whole command or the first half of one: wait a moment
+            # for the rest instead of running the half (the bug: the half ran and the rest was thrown away)
+            self._held = (command, self.clock() + self.settings.wake.continue_window_s, dict(doubtful or {}))
+            self._set(State.LISTENING)
+            self.ui.bubble(f"{command} …", "heard")
+            return
+        self.submit(command, doubtful)
+
+    _DANGLING = frozenset({"на", "в", "и", "про", "с", "со", "по", "для", "о", "об", "к", "за", "из", "от", "у", "а"})
+    _BARE_VERB = re.compile(r"(?:поставь|включи|запусти|играй|сыграй|давай|найди|поищи|открой|покажи|загугли|воспроизведи)"
+                            r"(?:\s+(?:мне|музыку|песню|трек|видео|на ютубе|в ютубе|в гугле|в интернете|информацию))*")
+
+    def _should_hold(self, command: str) -> bool:
+        """A command that takes an argument and has none yet (or stops on a word like "на")."""
+        if self.settings.wake.continue_window_s <= 0 or self._pending_ask or self._pending_confirm:
+            return False
+        norm = normalize(command)
+        words = norm.split()
+        return bool(words) and (bool(self._BARE_VERB.fullmatch(norm)) or words[-1] in self._DANGLING)
+
+    def submit(self, text: str, doubtful: dict | None = None) -> None:
+        """Hand a command to the worker (also used for typed input). `doubtful` = {word: gap} of the
+        words that sounded English-ish (speech/doubt.py), for the respelling of search queries."""
+        now = self.clock()
+        if normalize(text) == self._last_submit[0] and now - self._last_submit[1] < 2.0:
+            log.info("the same command twice in a row: once")
+            return
+        self._last_submit = (normalize(text), now)
+        self.ui.bubble(text, "heard")
+        self._cancel_ai.set()
+        if self._threaded:
+            try:
+                self._jobs.put_nowait((text, doubtful or {}, self._job_epoch))
+            except queue.Full:
+                self.ui.bubble("Подожди, я ещё занята прошлой командой.", "status")
+        else:
+            self._handle(text, doubtful or {})
+
+    # ================================================================ work
+
+    def _work(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            if job[2] != self._job_epoch:
+                continue  # put to sleep after it was said: cancelled
+            try:
+                self._handle(job[0], job[1])
+            except Exception:  # noqa: BLE001 - one bad command must not stop the worker
+                log.exception("command failed")
+                self._finish(Result.fail(self.character.line("failure", "Что-то пошло не так.")))
+
+    def _handle(self, text: str, doubtful: dict | None = None) -> None:
+        self._cancel_ai = threading.Event()
+        self._running_epoch = self._job_epoch
+        norm = normalize(text)
+
+        if self.settings.stt.diagnostic and self._pending_confirm is None and self._pending_ask is None:
+            self._diagnose(text, doubtful or {})
+            return
+
+        if self._pending_confirm is not None:
+            call, self._pending_confirm = self._pending_confirm, None
+            if is_yes(norm):
+                self._run(call, confirmed=True)
+                return
+            if _NO.match(norm) or _NEGATION.search(norm):
+                self._finish(Result.done("Хорошо, не делаю."))
+                return
+            # Anything else is a new request; the old one is dropped, not executed.
+
+        if self._pending_ask is not None and self._pending_ask.resume is not None:
+            ask, self._pending_ask = self._pending_ask, None
+            if _NO.match(norm):
+                self._finish(Result.done("Хорошо, не делаю."))
+                return
+            outcome = ask.resume(text)
+        else:
+            self._pending_ask = None
+            started = time.perf_counter()
+            outcome = self.engine.match(text)
+            # What was said stays out of the default log (privacy); only the routing and timing.
+            log.debug("matched %r -> %s", text, outcome)
+            log.info("matched -> %s in %.1f ms", type(outcome).__name__, (time.perf_counter() - started) * 1000)
+            if isinstance(outcome, NoMatch):
+                # Garbled by a letter or two? A repaired reading counts only if it is a command (commands/repair.py).
+                fixed = repair(text)
+                again = self.engine.match(fixed) if fixed else None
+                if again is not None and isinstance(again, (Call, Ask, Compound)):
+                    log.info("a repaired reading matched")
+                    self.ui.bubble(fixed, "heard")
+                    text, outcome = fixed, again
+            self._heard = (text, doubtful or {})
+            if isinstance(outcome, Call) and outcome.params.get("query"):
+                text, outcome = self._entities_then_respell(text, outcome, doubtful or {})
+
+        if isinstance(outcome, Compound):
+            self._run_compound(outcome)
+        elif isinstance(outcome, Call):
+            self._run(outcome)
+        elif isinstance(outcome, Ask):
+            self._pending_ask = outcome
+            self._say(outcome.question, "status")
+            self._set(State.LISTENING)
+        elif isinstance(outcome, Reply):
+            self._finish(Result(outcome.ok, outcome.text))
+        else:
+            self._converse(text)
+
+    @staticmethod
+    def _keep_capitals(call: Call, phrase: str) -> None:
+        """The engine lowercases; the query should keep the capitals the model wrote ("Imagine Dragons")."""
+        spelled = re.search(re.escape(str(call.params.get("query", ""))), phrase, re.IGNORECASE)
+        if spelled and spelled.group(0):
+            call.params["query"] = spelled.group(0)
+
+    def _entities_then_respell(self, text: str, outcome: Call, doubtful: dict) -> tuple[str, Call | Ask]:
+        """Stage 4, entity resolution: a query naming something NORI knows gets its canonical spelling ("эйстра" ->
+        "Astra"); two plausible names make her ask. Only when nothing is known does the language model get a try."""
+        if self.entities is not None:
+            query = str(outcome.params["query"])
+            found = self.entities.resolve(query, outcome.tool)
+            log.info("entity: %s", found.status)
+            if found.status in ("exact", "sound") and found.query != query:
+                again = Call(outcome.tool, {**outcome.params, "query": found.query}, outcome.intent)
+                shown = re.sub(re.escape(query), found.query, text, count=1, flags=re.IGNORECASE)
+                self.ui.bubble(shown, "heard")
+                return shown, again
+            if found.status == "ambiguous":
+                names = [e.name for e in found.candidates]
+
+                def choose(reply: str, call=outcome, options=found.candidates):
+                    said = normalize(reply)
+                    picked = [e for e in options if e.name.lower() in said or any(normalize(a) in said for a in e.aliases)]
+                    if len(picked) == 1:
+                        return Call(call.tool, {**call.params, "query": picked[0].name}, call.intent)
+                    return Reply("Не поняла, какой именно. Отменяю.", ok=False)
+
+                return text, Ask(f"Ты про {' или '.join(names)}?", resume=choose)
+        return self._respell(text, outcome, doubtful) if doubtful else (text, outcome)
+
+    def _respell(self, text: str, outcome: Call, doubtful: dict) -> tuple[str, Call]:
+        """A search query that has English words in it: spell them in Latin, show that, and search for that.
+        Anything that goes wrong (no model, no change, another command) leaves the phrase as it was heard."""
+        if self.latinizer is None:
+            return text, outcome
+        self._set(State.THINKING)
+        fixed = self.latinizer.fix(text, doubtful)
+        if fixed == text:
+            return text, outcome
+        again = self.engine.match(fixed)
+        if not (isinstance(again, Call) and again.tool == outcome.tool):
+            return text, outcome
+        self._keep_capitals(again, fixed)
+        self.ui.bubble(fixed, "heard")
+        return fixed, again
+
+    def _diagnose(self, text: str, doubtful: dict | None = None) -> None:
+        """Hearing check: show what was heard and how it was understood, run nothing."""
+        shown = text
+        if self.latinizer is not None and doubtful:
+            shown = self.latinizer.fix(text, doubtful)  # here for every phrase: the check shows what a query would become
+        outcome = self.engine.match(shown)
+        if isinstance(outcome, Call):
+            verdict = f"{outcome.tool} {outcome.params}" if outcome.params else outcome.tool
+        elif isinstance(outcome, Ask):
+            verdict = f"уточнила бы: {outcome.question}"
+        elif isinstance(outcome, Reply):
+            verdict = f"ответила бы: {outcome.text}"
+        else:
+            verdict = "не команда, ушло бы в локальную модель"
+        # The one place the words themselves are logged: the user switched the hearing check on.
+        log.info("diagnostic: heard=%r understood=%r -> %s", text, self.engine.understand(shown), type(outcome).__name__)
+        live, accurate = self._readings
+        readings = f"Первое чтение: «{live}»\nВторое чтение: «{accurate}»\n" if accurate else f"Услышала: «{text}»\n"
+        if shown != text:
+            readings += f"Латиницей: «{shown}»\n"
+        self.ui.bubble(f"{readings}Поняла: «{self.engine.understand(shown)}»\n→ {verdict}", "diag")
+        self._settle()
+
+    def _run_compound(self, compound: Compound) -> None:
+        """Several commands in one phrase, in the order said. All are checked first; none runs if one cannot."""
+        for call in compound.calls:
+            if call.tool.startswith("assistant."):
+                continue
+            tool = self.registry.get(call.tool)
+            if tool is None or tool.risk is Risk.HIGH:
+                self._finish(Result.fail("Одну из этих команд я пока не могу выполнить, поэтому не делаю ни одной."))
+                return
+        self._set(State.EXECUTING)
+        said: list[str] = []
+        for call in compound.calls[:-1]:
+            if self._cancelled():
+                return  # put to sleep between the parts: the rest does not run
+            if self.entities is not None and call.params.get("query"):
+                found = self.entities.resolve(str(call.params["query"]), call.tool)
+                if found.status in ("exact", "sound"):
+                    call.params["query"] = found.query
+            result = self.registry.execute(call.tool, call.params)
+            if not result.ok:
+                self._finish(result)  # stop at the first that fails and say so
+                return
+            said.append(result.say)
+        self._say_first = " ".join(said)  # "который час и какая дата": both answers, not only the last
+        self._run(compound.calls[-1])
+
+    def _run(self, call: Call, confirmed: bool = False) -> None:
+        if self._cancelled():
+            return
+        if call.tool.startswith("assistant."):
+            self._assistant_tool(call.tool, call.params)
+            return
+        tool = self.registry.get(call.tool)
+        if tool is None:
+            self._finish(Result.fail("Эта команда пока не поддерживается."))
+            return
+        if tool.risk is Risk.HIGH and not confirmed:
+            try:
+                params = self.registry.validate(call.tool, call.params)
+            except Exception as error:  # noqa: BLE001
+                self._finish(Result.fail("Не поняла параметры команды.", str(error)))
+                return
+            self._pending_confirm = Call(call.tool, params, call.intent)
+            question = tool.confirm_text(params) if tool.confirm_text else "Подтверди: выполнить?"
+            self._say(f"{question} Скажи «да» или «нет».", "status")
+            self.awake_until = self.clock() + 20
+            self._set(State.LISTENING)
+            return
+        self._set(State.EXECUTING)
+        result = self.registry.execute(call.tool, call.params)
+        if not result.ok and call.tool == "music.play" and self.latinizer is not None:
+            # nothing found: the Russian spelling of an English name is the likely culprit, so respell every word once
+            text, doubtful = self._heard
+            fixed = self.latinizer.fix(text, doubtful, everything=True) if doubtful else text
+            again = self.engine.match(fixed) if fixed != text else None
+            if isinstance(again, Call) and again.tool == call.tool and again.params.get("query") != call.params.get("query"):
+                self._keep_capitals(again, fixed)
+                self.ui.bubble(fixed, "heard")
+                result = self.registry.execute(again.tool, again.params)
+        self._finish(result)
+
+    def _assistant_tool(self, tool: str, params: dict | None = None) -> None:
+        if tool == "assistant.character":
+            from .characters import BY_ID
+
+            character = BY_ID.get(str((params or {}).get("id", "")))
+            if character is None:
+                self._finish(Result.fail("Не знаю такого дрона."))
+            elif not character.selectable:
+                self._finish(Result.fail(f"Аватар {character.name} ещё не готов, её пока нельзя выбрать."))
+            elif character.id == self.character.id:
+                self._finish(Result.done(f"Я и так {character.name}."))
+            else:
+                self.set_character(character)
+                if self.on_character is not None:
+                    self.on_character(character.id)  # the application changes the avatar, the persona, the settings
+                from .eggs import egg_line
+
+                arrive = egg_line(character.id, "arrive") if self.settings.ui.easter_eggs else ""  # her first words as the new drone
+                self._finish(Result.done(f"{character.line('greeting', f'Теперь я {character.name}.')} {arrive}".strip()))
+            return
+        if tool == "assistant.stop":
+            self.speaker.stop()
+            self._set(State.LISTENING)
+        elif tool == "assistant.sleep":
+            self._speak(self.character.line("sleep", "Хорошо, отдыхаю."))
+            self.ui.bubble("Сплю. Нажми горячую клавишу или кликни, чтобы разбудить.", "status")
+            self.sleep()
+        elif tool == "assistant.help":
+            self._finish(Result.done(HELP_TEXT))
+        elif tool == "assistant.repeat":
+            self._finish(Result.done(self._last_spoken) if self._last_spoken else Result.fail("Мне пока нечего повторить."))
+        elif tool == "assistant.easter":
+            from .eggs import egg_line
+
+            line = egg_line(self.character.id, str((params or {}).get("key", ""))) if self.settings.ui.easter_eggs else ""
+            self._finish(Result.done(line) if line else Result.fail("Не поняла команду."))
+        elif tool == "assistant.forget_chat":
+            if self.ai is not None and hasattr(self.ai, "forget_chat"):
+                self.ai.forget_chat()
+            self._finish(Result.done("Забыла наш разговор. Начнём сначала."))
+        elif tool == "assistant.voice_volume":
+            voice = self.settings.voice
+            before = voice.volume
+            voice.volume = round(max(0.1, min(1.0, voice.volume + float((params or {}).get("delta", 0)))), 2)
+            if self.on_settings is not None:
+                self.on_settings()
+            if voice.volume == before:
+                self._finish(Result.done("Громче уже некуда." if before >= 1.0 else "Тише уже некуда."))
+            else:
+                self._finish(Result.done(f"Хорошо, {'громче' if voice.volume > before else 'тише'}."))
+        elif tool == "assistant.quiet":
+            on = bool((params or {}).get("on"))
+            if on == self.settings.voice.quiet:
+                self._finish(Result.done("Я и так отвечаю только текстом." if on else "Я и так говорю вслух."))
+                return
+            self.settings.voice.quiet = on
+            if on:
+                self.speaker.stop()
+            if self.on_quiet is not None:
+                self.on_quiet(on)  # the application saves the setting and ticks the menu
+            lead = self.character.line("quiet_on" if on else "quiet_off")
+            self._finish(Result.done(f"{lead} Отвечаю только текстом. Таймеры и будильник всё равно скажу вслух.".strip() if on
+                                     else (lead or "Снова говорю вслух.")))
+
+    def _converse(self, text: str) -> None:
+        if self.ai is None or not self.settings.ai.enabled:
+            self._finish(Result.fail("Не поняла команду."))
+            return
+        if self.ai.status not in ("ready",):
+            self.ai.check()
+        if self.ai.status == "not_installed":
+            self._finish(Result.fail("Не поняла команду. Для разговоров нужна локальная модель — она не установлена."))
+            return
+        if self.ai.status == "unavailable":
+            self._finish(Result.fail("Не поняла команду. Локальная модель сейчас недоступна."))
+            return
+        if self._cancelled():
+            return
+        self._set(State.THINKING)
+        spoken: list[str] = []
+
+        def on_sentence(sentence: str) -> None:
+            sentence = sentence[:1].upper() + sentence[1:]  # a small model often starts in lower case
+            spoken.append(sentence)
+            if self.state is not State.SPEAKING and self._voiced():
+                self._set(State.SPEAKING)
+            self._speak(sentence, append=len(spoken) > 1)
+            self.ui.bubble(" ".join(spoken), "reply")
+
+        self._generating = True
+        try:
+            answer = self.ai.ask(text, on_sentence, self._cancel_ai)
+        finally:
+            self._generating = False
+        if isinstance(answer, str) and not spoken:
+            self._finish(Result.fail(answer))  # a clarification or refusal that was never spoken
+            return
+        if self._cancelled():
+            return  # put to sleep while the model was answering: neither what it says nor what it proposes
+        if isinstance(answer, Proposal):
+            log.info("model proposed %s %s", answer.tool, sorted(answer.params))  # the names only: the values are what was said
+            if answer.tool in _WEB_TOOLS and not _ASKED_FOR_THE_WEB.search(normalize(text)):
+                log.info("the model proposed %s without being asked to: not opened", answer.tool)
+                self._finish(Result.done("Не поняла, что нужно. Если надо найти, скажи: «найди …»."))
+                return
+            tool = self.registry.get(answer.tool)
+            known = {k: v for k, v in answer.params.items() if tool is None or k in tool.params}  # an invented extra is dropped
+            self._run(Call(answer.tool, known, "ai"))
+            return
+        if answer is None:
+            if not self._cancel_ai.is_set():
+                self._finish(Result.fail("Локальная модель не ответила."))
+            return
+        self._after_reply(ok=True, spoke=bool(spoken))
+
+    # ============================================================ speech out
+
+    def _say(self, text: str, kind: str) -> None:
+        if self._cancelled():
+            return
+        self.ui.bubble(text, kind)
+        self._speak(text)
+
+    def _finish(self, result: Result) -> None:
+        if self._cancelled():
+            return  # cancelled by sleep: no result, no speech, no change of state
+        if self._say_first:
+            first, self._say_first = self._say_first, ""
+            result = Result(result.ok, f"{first} {result.say}", result.detail)
+        self.last_result = result
+        shown = result.say
+        if not result.ok and result.detail and len(result.detail) <= 90:
+            shown = f"{result.say}\nПричина: {result.detail}"  # the user sees why, not just that it failed
+        self.ui.bubble(shown, "success" if result.ok else "error")
+        if self.state is State.SLEEPING:
+            return  # she was put to sleep while the command ran: its result is shown, and she stays asleep
+        self._speak(result.say)
+        self._after_reply(result.ok, spoke=True)
+
+    def _after_reply(self, ok: bool, spoke: bool) -> None:
+        self.awake_until = self.clock() + self.settings.wake.listen_window_s
+        if not ok:
+            self._set(State.ERROR)
+        elif spoke and self._voiced():
+            self._set(State.SPEAKING)
+        else:
+            self._settle()
+
+    def speech_finished(self) -> None:
+        """Speaker callback: playback ended (or was cut off).
+
+        An event from an utterance that is already history must not end the current one, so
+        this acts only when nothing is being said, queued or still generated; tick() is the
+        backstop if the last event never arrives."""
+        if self.state not in (State.SPEAKING, State.ERROR):
+            return
+        if self._speech_busy() or self._generating:
+            return
+        self._settle()
+        if self.listener is not None:
+            self.listener.reset()  # drop anything the mic caught of NORI's own voice
+
+    def shutdown(self) -> None:
+        self._cancel_ai.set()
+        self.speaker.stop()
+        if self.listener is not None:
+            self.listener.close_mic()
+        self._set(State.OFF)
+        if self._threaded:
+            try:
+                self._jobs.put_nowait(None)
+            except queue.Full:
+                pass

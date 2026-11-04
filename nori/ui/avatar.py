@@ -1,0 +1,815 @@
+"""NORI's body: a full 2D portrait of the character, not a face in a circle.
+
+Three sources, one widget, tried in this order:
+  * a layered character (avatar/<name>/avatar.json, made by scripts/import_avatar.py from a
+    PNGTuber model): eyes and mouth are separate pictures, so she blinks, looks around, and her
+    mouth follows her voice. Which pictures show for which state is decided in nori/avatar/rig.py.
+  * a user-supplied image  - %APPDATA%\\NORI2\\portrait.png (transparent PNG, any
+    size; the whole picture is shown, aspect preserved, never masked to a
+    circle). Optional per-state variants portrait_idle/listening/processing/
+    speaking/error.png are used when present.
+  * a built-in placeholder - an original, procedurally drawn bust (dark horned
+    helmet, violet light), so nothing is licensed and the UI works before any
+    artwork exists.
+
+State is shown by the portrait's own light (eyes, halo, aura) plus a thin
+level line under it, so the interface stays a character, not a panel.
+
+One QTimer drives motion and its rate follows the state: 30 fps while
+something is happening, 10 fps idle (15 with "enhanced" for the slow sway), 4 fps asleep, no timer at all with
+animation switched off. How a character moves (blink rhythm, breathing, glances, the hop when a command runs,
+idle changes of expression) comes from her Motion profile in nori/characters.py.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+import random
+import datetime as dt
+import time
+from pathlib import Path
+
+from PySide6.QtCore import QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QCursor, QColor, QFont, QFontMetricsF, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap,
+                           QRadialGradient, QTransform)
+from PySide6.QtWidgets import QWidget
+
+from ..assistant import State
+from ..avatar.rig import Rig
+from ..characters import Motion
+from .uistate import UiState, asleep, to_ui
+
+log = logging.getLogger("nori.avatar")
+
+
+def _now() -> float:
+    """The animation clock (a function so that a test can run a whole minute of animation in a moment)."""
+    return time.perf_counter()
+
+def _hour() -> int:
+    """The hour of the day (a function so that a test can make it night)."""
+    return dt.datetime.now().hour
+
+
+def _cursor() -> QPoint:
+    """Where the mouse is on the screen (a function so that a test can put it somewhere)."""
+    return QCursor.pos()
+
+
+NIGHT = (23, 5)  # from, to (hours): she blinks slowly and breathes slowly
+ASPECT = 1.3  # window height / width
+# Room kept around a character that has a desk (in pixels of her picture / of the window): what she does must not be
+# cut off by the edge of the window.
+MOVE_UP = 24  # canvas pixels above her: the hop, the lean, the bounce with the voice
+MOVE_SIDE = 16  # canvas pixels at each side: the sway of the head, the shake of an error
+BELOW_DESK = 6  # window pixels under the desk, for the level line
+
+COLORS = {
+    UiState.IDLE: QColor("#a98af0"),
+    UiState.LISTENING: QColor("#f2eaff"),
+    UiState.PROCESSING: QColor("#8f6bff"),
+    UiState.SPEAKING: QColor("#d58cff"),
+    UiState.ERROR: QColor("#ff4d6d"),
+}
+STATE_FILES = {s: f"portrait_{s.name.lower()}.png" for s in UiState}
+
+
+def _mix(a: QColor, b: QColor, t: float) -> QColor:
+    t = max(0.0, min(1.0, t))
+    return QColor(
+        int(a.red() + (b.red() - a.red()) * t),
+        int(a.green() + (b.green() - a.green()) * t),
+        int(a.blue() + (b.blue() - a.blue()) * t),
+    )
+
+
+def _mirror(path: QPainterPath) -> QPainterPath:
+    return QTransform(-1, 0, 0, 1, 100, 0).map(path)  # flip left-right inside the 100-wide box
+
+
+def _build_shapes() -> dict[str, QPainterPath]:
+    """Portrait geometry in a 100 x 130 box; built once."""
+    head = QPainterPath(QPointF(50, 22))
+    head.cubicTo(72, 22, 80, 40, 78, 60)
+    head.cubicTo(77, 78, 65, 92, 50, 94)
+    head.cubicTo(35, 92, 23, 78, 22, 60)
+    head.cubicTo(20, 40, 28, 22, 50, 22)
+
+    shoulders = QPainterPath(QPointF(3, 130))
+    shoulders.cubicTo(5, 114, 24, 106, 40, 102)
+    shoulders.lineTo(60, 102)
+    shoulders.cubicTo(76, 106, 95, 114, 97, 130)
+    shoulders.closeSubpath()
+
+    neck = QPainterPath()
+    neck.addRoundedRect(QRectF(42, 88, 16, 18), 3, 3)
+
+    horn_left = QPainterPath(QPointF(33, 31))
+    horn_left.cubicTo(27, 19, 17, 11, 7, 5)
+    horn_left.cubicTo(17, 17, 22, 27, 27, 41)
+    horn_left.closeSubpath()
+    horn_right = _mirror(horn_left)
+
+    eye_left = QPainterPath(QPointF(29, 55))
+    eye_left.lineTo(47, 61)
+    eye_left.lineTo(45, 68)
+    eye_left.lineTo(31, 64)
+    eye_left.closeSubpath()
+    eye_right = _mirror(eye_left)
+
+    crest = QPainterPath(QPointF(50, 30))
+    crest.lineTo(54, 37)
+    crest.lineTo(50, 44)
+    crest.lineTo(46, 37)
+    crest.closeSubpath()
+
+    return {"head": head, "shoulders": shoulders, "neck": neck, "horn_l": horn_left, "horn_r": horn_right,
+            "eye_l": eye_left, "eye_r": eye_right, "crest": crest}
+
+
+SHAPES = _build_shapes()
+
+
+class Avatar(QWidget):
+    clicked = Signal()
+    moved = Signal(QPoint)
+    menu_requested = Signal(QPoint)
+    annoyed = Signal()  # ten clicks in a row: an easter egg (the application lets the drone answer)
+
+    def __init__(self, size: int = 150, animation: str = "full", portrait_dir: Path | None = None,
+                 avatar_name: str = "uzi") -> None:
+        super().__init__(None)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self._base_width = size
+        self.rig: Rig | None = None
+        self._pix: dict[str, QPixmap] = {}
+        self._pix_key: tuple[int, float] = (0, 0.0)
+        self._factor = 1.0  # window pixels per picture pixel of the rig
+        self._origin = QPointF(0.0, 0.0)  # where the rig's canvas starts inside the window (room for her motion)
+        self._max_rise = math.inf  # canvas pixels she may move up before the gap above the desk would show
+        self._line_y = 3.0  # the level line's distance from the bottom edge of the window
+        self.motion = Motion()
+        self._next_blink = _now() + 2.5
+        self._blink_until = 0.0
+        self._second_blink = 0.0
+        self._next_glance = self._next_quirk = _now() + 8.0
+        self._glance_until = self._quirk_until = 0.0
+        self._glance_dir = 1.0
+        self._quirk_eyes = ""
+        self._state_entered = _now()  # any change of assistant state (EXECUTING is not a UI state)
+        self.setFixedSize(size, int(size * ASPECT))
+        self.setToolTip("DroneDesk: клик переключает «слушаю команду» и «жду имя», правая кнопка: меню")
+        self.state = State.SLEEPING
+        self.ui_state = UiState.IDLE
+        self.color = QColor(COLORS[UiState.IDLE])
+        self.mic_level = 0.0
+        self.voice_level = 0.0
+        self._level_smooth = 0.0
+        self._pulse_until = 0.0
+        self._pulse_ok = True
+        self._t0 = _now()
+        self._entered = self._t0
+        self._press: QPoint | None = None
+        self._dragged = False
+        self.animation = animation
+        self.saving_power = False
+        self._react: tuple[str, float, float] = ("", 0.0, 0.0)  # (kind, started, length): a short move for an event
+        self._clicks: list[float] = []
+        self._next_act = _now() + 30.0
+        self.timer_text = ""  # the nearest timer's countdown ("4:12"), shown on a small chip in the corner
+        self._portraits: dict[UiState | None, QPixmap] = {}
+        self.load_portraits(portrait_dir)
+        if portrait_dir is not None:
+            self.load_avatar(portrait_dir / "avatar" / avatar_name)
+        self._timer = QTimer(self)
+        self._timer.timeout.connect(self._tick)
+        self._apply_rate()
+
+    # ------------------------------------------------------------ portraits
+
+    def load_portraits(self, folder: Path | None) -> list[str]:
+        """Pick up portrait.png and the optional per-state files. Returns what was found."""
+        self._portraits = {}
+        found: list[str] = []
+        if folder is None:
+            return found
+        main = QPixmap(str(folder / "portrait.png"))
+        if not main.isNull():
+            self._portraits[None] = main
+            found.append("portrait.png")
+        for state, filename in STATE_FILES.items():
+            pixmap = QPixmap(str(folder / filename))
+            if not pixmap.isNull():
+                self._portraits[state] = pixmap
+                found.append(filename)
+        self.update()
+        return found
+
+    @property
+    def uses_custom_portrait(self) -> bool:
+        return bool(self._portraits)
+
+    def load_avatar(self, folder: Path) -> str:
+        """Load a layered character from `folder`. Returns its name, or "" if there is none usable."""
+        self.rig = Rig.load(folder)
+        self._pix.clear()
+        self._origin, self._max_rise = QPointF(0.0, 0.0), math.inf
+        rig = self.rig
+        if rig is None:
+            width, height = self._base_width, round(self._base_width * ASPECT)
+        elif rig.desk is not None:
+            # A character with a desk: every drone is drawn at the same scale (the window follows her canvas, which is
+            # cut to her own size), with room around her for what she does: the hop, the lean, the sway.
+            self._factor = max(self._base_width, 230) / 496
+            side, top = math.ceil(MOVE_SIDE * self._factor), math.ceil(MOVE_UP * self._factor)
+            self._origin = QPointF(side, top)
+            width = round(rig.width * self._factor) + 2 * side
+            height = round(rig.height * self._factor) + top + BELOW_DESK
+            self._max_rise = self._measure_rise(rig)
+        else:
+            if rig.folder.name.startswith("mini_"):  # an older import of a mini character: no separate desk
+                width = round(max(self._base_width, 230) * rig.width / 496)
+            else:  # a head-and-shoulders model (the big Uzi) fills its canvas
+                width = max(self._base_width, 170)
+            self._factor = width / rig.width
+            height = round(width * rig.aspect)
+        self.setFixedSize(width, height)
+        self.update()
+        if self.rig:
+            log.info("avatar loaded: %s (%d pictures)", self.rig.name, len(self.rig.files()))
+        return self.rig.name if self.rig else ""
+
+    @staticmethod
+    def _measure_rise(rig: Rig) -> float:
+        """How far (canvas pixels) the figure may move up before a gap shows between her and the desk: the part of her
+        torso that is hidden behind the desk. Measured on the picture, not typed in per model."""
+        desk = rig.desk
+        image = QImage(rig.width, rig.height, QImage.Format_ARGB32_Premultiplied)
+        image.fill(Qt.transparent)
+        painter = QPainter(image)
+        for item in rig.compose("idle"):
+            if item.role not in ("desk", "eyes", "mouth"):
+                painter.drawImage(item.piece.x, item.piece.y, QImage(str(rig.folder / item.piece.file)))
+        painter.end()
+        x0, x1 = desk.x + desk.w * 0.35, desk.x + desk.w * 0.65  # the torso is in the middle of the desk
+        for y in range(rig.height - 1, desk.y, -1):
+            if any(image.pixelColor(x, y).alpha() > 20 for x in range(int(x0), int(x1), 3)):
+                return max(0.0, y - desk.y - 4.0)  # the lowest part of her inside the desk's height, minus a margin
+        return 0.0
+
+    # ------------------------------------------------------------- inputs
+
+    def react(self, kind: str) -> None:
+        """A short movement for an event: timer (hops), alarm (shakes), charge / click / land (one hop), annoyed (shakes)."""
+        length = {"timer": 1.8, "alarm": 2.2, "charge": 0.7, "click": 0.35, "land": 0.4, "annoyed": 1.2, "wake": 0.7,
+                  "settle": 0.9, "swap": 0.4, "glitch": 0.45, "roll": 1.4, "smirk": 1.4, "bounce": 1.2, "tie": 1.2,
+                  "stare": 2.0, "yawn": 1.8}.get(kind, 0.5)
+        self._react = (kind, _now(), length)
+        self.update()
+
+    def _react_move(self, m: Motion, damp: float) -> tuple[float, float]:
+        """(dx, dy) in canvas pixels that the current reaction adds to the figure."""
+        kind, started, length = self._react
+        age = _now() - started
+        if not kind or age >= length:
+            return 0.0, 0.0
+        dx = dy = 0.0
+        if kind == "timer":  # lively hops while it rings
+            dy -= abs(math.sin(age * 9)) * 14.0 * m.hop
+        elif kind in ("alarm", "annoyed"):
+            dx += math.sin(age * (50 if kind == "alarm" else 40)) * 6.0
+        elif kind == "glitch":  # a jerk of the picture, different every 25 ms
+            dx += ((int(age * 40) * 7919) % 13 - 6) * 1.2
+        elif kind == "roll":  # a slow sway, with an irritated look
+            dx += math.sin(age / length * 2 * math.pi) * 5.0
+        elif kind == "smirk":
+            dx += math.sin(age / length * math.pi) * 4.0
+        elif kind == "bounce":  # two happy hops
+            dy -= abs(math.sin(age / length * 2 * math.pi)) * 10.0 * m.hop
+        elif kind == "tie":  # a small, tidy dip
+            dy += math.sin(age / length * math.pi) * 5.0
+        elif kind in ("yawn", "settle"):  # sinks a little and comes back
+            dy += math.sin(age / length * math.pi) * 5.0
+        elif kind in ("charge", "click", "land", "wake"):  # one hop
+            dy -= math.sin(math.pi * min(1.0, age / length)) * (12.0 if kind == "wake" else 9.0) * m.hop
+        return dx * damp, dy * damp
+
+    def _opacity(self) -> float:
+        """A character that is swapped in fades up; a glitch flickers."""
+        kind, started, length = self._react
+        age = _now() - started
+        if kind == "swap" and age < length:
+            return 0.2 + 0.8 * age / length
+        if kind == "glitch" and age < length:
+            return 0.45 if int(age * 20) % 2 == 0 else 1.0
+        return 1.0
+
+    @staticmethod
+    def night() -> bool:
+        hour = _hour()
+        return hour >= NIGHT[0] or hour < NIGHT[1]
+
+    def _cursor_follow(self) -> float:
+        """-1..1: where the mouse is, to the left or right of her (the eyes follow it a little)."""
+        if self.animation not in ("full", "enhanced") or not self.isVisible():
+            return 0.0
+        x = self.mapFromGlobal(_cursor()).x()
+        return max(-1.0, min(1.0, (x - self.width() / 2) / max(1.0, self.width() * 1.5)))
+
+    def set_motion(self, motion: Motion) -> None:
+        """Another character: her rhythm from now on; nothing of the previous one's timing carries over."""
+        self.motion = motion
+        t = _now()
+        self._next_blink, self._blink_until, self._second_blink = t + random.uniform(*motion.blink), 0.0, 0.0
+        self._next_glance = self._next_quirk = t + random.uniform(*motion.quirk_every)
+        self._glance_until = self._quirk_until = 0.0
+        self._next_act = t + random.uniform(*motion.act_every)
+        self.update()
+
+    def set_state(self, state: State) -> None:
+        new = to_ui(state)
+        if new is not self.ui_state:
+            self._entered = _now()
+        if state is not self.state:
+            if self.animation != "off" and asleep(self.state) != asleep(state):
+                self.react("settle" if asleep(state) else "wake")  # falling asleep and waking up are moves, not cuts
+            self._state_entered = _now()
+            self._quirk_until = self._glance_until = 0.0  # a quirk never outlives idle
+        self.state, self.ui_state = state, new
+        self._apply_rate()
+        self.update()
+
+    def set_power_saver(self, on: bool) -> None:
+        """Low battery: the idle picture is redrawn 4 times a second instead of 10 or 15 (what she does when she is busy
+        keeps its rate)."""
+        self.saving_power = on
+        self._apply_rate()
+        self.update()  # the battery on the chip
+
+    def set_timer(self, text: str) -> None:
+        """The countdown of the nearest timer ("" = none): drawn on the chip, repainted only when it changes."""
+        if text != self.timer_text:
+            self.timer_text = text
+            self.update()
+
+    def set_animation(self, mode: str) -> None:
+        self.animation = mode
+        self._apply_rate()
+        self.update()
+
+    def flash(self, ok: bool) -> None:
+        """A short pulse of the aura when a command finishes (ERROR itself is a state, not a flash)."""
+        self._pulse_until, self._pulse_ok = _now() + 0.7, ok
+        self.update()
+
+    def _apply_rate(self) -> None:
+        if self.animation == "off":
+            self._timer.stop()
+            return
+        if asleep(self.state):
+            fps = 4
+        elif self.ui_state is UiState.IDLE:
+            fps = 4 if self.saving_power else {"enhanced": 15, "full": 10}.get(self.animation, 5)
+        else:
+            fps = 15 if self.animation == "reduced" else 30
+        self._timer.start(int(1000 / fps))
+
+    def _tick(self) -> None:
+        self._idle_act()
+        self.color = _mix(self.color, COLORS[self.ui_state], 0.22)
+        level = self.voice_level if self.ui_state is UiState.SPEAKING else self.mic_level
+        if self.ui_state not in (UiState.SPEAKING, UiState.LISTENING):
+            level = 0.0
+        self._level_smooth += (level - self._level_smooth) * 0.35
+        self.update()
+
+    # -------------------------------------------------------------- mouse
+
+    def _idle_act(self) -> None:
+        """Now and then, while she idles, her own little number (Uzi rolls her eyes, V smirks, N bounces, J straightens
+        up, Cyn stares); at night, a yawn some of the time. Not in the calm modes."""
+        t = _now()
+        if self.animation not in ("full", "enhanced") or self.ui_state is not UiState.IDLE or asleep(self.state):
+            return
+        if t < self._next_act:
+            return
+        self._next_act = t + random.uniform(*self.motion.act_every)
+        act = "yawn" if self.night() and random.random() < 0.5 else self.motion.act
+        if act and self._react[1] + self._react[2] < t:  # not on top of another reaction
+            self.react(act)
+
+    def _count_click(self) -> None:
+        """A hop for a click; many in a row make her lose patience, and ten are an easter egg."""
+        t = _now()
+        self._clicks = [c for c in self._clicks if t - c < 4.0] + [t]
+        if len(self._clicks) >= 10:
+            self._clicks.clear()
+            self.react("annoyed")
+            self.annoyed.emit()
+        elif len(self._clicks) >= 4:
+            self.react("annoyed")
+        else:
+            self.react("click")
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._press = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            self._dragged = False
+        elif event.button() == Qt.RightButton:
+            self.menu_requested.emit(event.globalPosition().toPoint())
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        if self._press is not None and event.buttons() & Qt.LeftButton:
+            target = event.globalPosition().toPoint() - self._press
+            if (target - self.pos()).manhattanLength() > 3:
+                self._dragged = True
+            self.move(target)
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton and self._press is not None:
+            if self._dragged:
+                self.moved.emit(self.pos())
+                self.react("land")
+            else:
+                self.clicked.emit()
+                self._count_click()
+        self._press = None
+
+    # ------------------------------------------------------------- render
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        now = _now() - self._t0
+        moving = self.animation != "off"
+        reduced = self.animation == "reduced"
+        sleeping = asleep(self.state)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.setOpacity(self._opacity())
+        scale = self.width() / 100.0
+        p.scale(scale, scale)
+        level = min(1.0, self._level_smooth) if moving else 0.0
+        breathe = (math.sin(now * 1.5) + 1) / 2 if moving and not reduced and not sleeping else 0.5
+        bob = (breathe - 0.5) * 1.6 if moving and not reduced and not sleeping else 0.0
+        color = self.color
+
+        if self.rig is not None:
+            # A character is drawn as it is: no glow behind it (a radial gradient wider than the window showed up as
+            # a pale rectangle on the desktop). The state is read from her eyes, mouth and posture, from the level
+            # line under the desk, and from a short line there when a command finishes.
+            p.resetTransform()  # the rig is drawn in widget pixels, not in the 100-unit box of the drawn placeholder
+            self._draw_rig(p, now, level, moving, reduced, sleeping)
+            p.resetTransform()
+            self._draw_chip(p)
+            p.scale(self.width() / 100.0, self.height() / 130.0)  # the lines are laid out in 100 x 130 units
+            line_y = 130.0 * (self.height() - self._line_y) / self.height()  # a few pixels under the desk
+            self._draw_level_line(p, color, level, sleeping, line_y)
+            self._draw_result_line(p, line_y)
+            p.end()
+            return
+        self._draw_aura(p, color, level, breathe, sleeping)
+        p.save()
+        p.translate(0, bob)
+        custom = self._portraits.get(self.ui_state) or self._portraits.get(None)
+        if custom is not None:
+            self._draw_image(p, custom)
+        else:
+            self._draw_bust(p, color, now, level, moving, sleeping)
+        p.restore()
+        self._draw_halo(p, color, now, moving, reduced, sleeping)
+        self._draw_level_line(p, color, level, sleeping)
+        p.resetTransform()
+        self._draw_chip(p)
+        p.end()
+
+    def _draw_chip(self, p: QPainter) -> None:
+        """A small pill in the top left corner, in window pixels: a battery when she is saving power (she then listens
+        only after a click), and the countdown of the nearest timer. Nothing when neither applies."""
+        if not (self.timer_text or self.saving_power):
+            return
+        font = QFont(p.font())
+        font.setPixelSize(10)
+        font.setBold(True)
+        height, gap, pad = 15.0, 4.0, 6.0
+        battery = 11.0 if self.saving_power else 0.0
+        clock = 9.0 if self.timer_text else 0.0
+        text_w = QFontMetricsF(font).horizontalAdvance(self.timer_text) if self.timer_text else 0.0
+        width = pad * 2 + battery + clock + text_w + gap * ((battery > 0) + (clock > 0) + (text_w > 0) - 1)
+        left, top = 3.0, 2.0
+        p.setPen(QPen(QColor(255, 255, 255, 40), 0.8))
+        p.setBrush(QColor(22, 15, 38, 225))
+        p.drawRoundedRect(QRectF(left, top, width, height), height / 2, height / 2)
+        x, mid = left + pad, top + height / 2
+        if battery:  # an amber battery, a third full: "low"
+            amber = QColor("#ffcf6e")
+            p.setPen(QPen(amber, 1.0))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(x, mid - 3.0, 9.0, 6.0), 1.2, 1.2)
+            p.setPen(Qt.NoPen)
+            p.setBrush(amber)
+            p.drawRect(QRectF(x + 9.0, mid - 1.5, 1.5, 3.0))
+            p.drawRect(QRectF(x + 1.5, mid - 1.5, 3.0, 3.0))
+            x += battery + gap
+        if clock:  # a clock face: circle and two hands
+            p.setPen(QPen(QColor("#d9c8ff"), 1.0))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(QPointF(x + 4.0, mid), 3.8, 3.8)
+            p.drawLine(QPointF(x + 4.0, mid), QPointF(x + 4.0, mid - 2.4))
+            p.drawLine(QPointF(x + 4.0, mid), QPointF(x + 5.8, mid + 0.8))
+            x += clock + gap
+        if self.timer_text:
+            p.setFont(font)
+            p.setPen(QColor("#f2eaff"))
+            p.drawText(QPointF(x, mid + 3.6), self.timer_text)
+
+    # ---- layers
+
+    def _blinking(self, enabled: bool) -> bool:
+        if not enabled:
+            return False
+        t = _now()
+        if self._second_blink and t >= self._second_blink:
+            self._blink_until, self._second_blink = t + 0.12, 0.0
+        if t >= self._next_blink:
+            self._blink_until = t + 0.16
+            self._next_blink = t + random.uniform(*self.motion.blink) * (1.5 if self.night() else 1.0)
+            if random.random() < self.motion.double_blink:
+                self._second_blink = t + 0.3
+        return t < self._blink_until
+
+    def _idle_eyes(self, t: float, enhanced: bool) -> tuple[str | None, float]:
+        """While idle: now and then a glance aside, and (Enhanced) a short change of expression of her own."""
+        m = self.motion
+        if m.glance > 0 and t >= self._next_glance:
+            self._glance_until, self._glance_dir = t + 0.9, random.choice((-1.0, 1.0))
+            self._next_glance = t + random.uniform(4.0, 10.0) / m.glance
+        if enhanced and m.quirks and t >= self._next_quirk:
+            self._quirk_eyes, seconds = random.choice(m.quirks)
+            self._quirk_until = t + seconds
+            self._next_quirk = t + random.uniform(*m.quirk_every)
+        glance = 0.0
+        if t < self._glance_until:  # out and back over 0.9 s
+            glance = math.sin(math.pi * (1 - (self._glance_until - t) / 0.9)) * self._glance_dir
+        return (self._quirk_eyes if t < self._quirk_until else None), glance
+
+    def _body_offset(self, now: float, moving: bool, reduced: bool, sleeping: bool) -> tuple[float, float, float]:
+        """(dx, dy, degrees) for the whole figure, in pixels of her own picture (so a bigger window does not make her
+        hop higher): breathing, the lean when she starts listening, the hop when a command runs, a short shake on an
+        error, the slow sway (Enhanced). Every transition is a function of the time since the state changed, so none
+        needs a timer of its own."""
+        if not moving:
+            return 0.0, 0.0, 0.0
+        m = self.motion
+        damp = 0.5 if reduced else 1.0
+        calm = 0.7 if self.night() else 1.0  # at night she breathes slower
+        if sleeping:  # asleep she only breathes, slowly (the timer is already ticking at 4 a second)
+            rdx, rdy = self._react_move(m, damp)
+            return rdx, math.sin(now * 1.1) * 3.0 * m.breath * damp * calm + rdy, 0.0
+        since = _now() - self._state_entered
+        dx = 0.0
+        dy = math.sin(now * 1.4) * 4.0 * m.breath * damp * calm if self.ui_state is UiState.IDLE else 0.0
+        if self.ui_state is UiState.LISTENING:  # rises a little and stays up while she listens
+            dy -= 6.0 * m.react * damp * min(1.0, since / (0.25 / max(0.5, m.react)))
+        if self.state is State.EXECUTING and since < 0.4:
+            dy -= math.sin(math.pi * since / 0.4) * 16.0 * m.hop * damp
+        if self.ui_state is UiState.ERROR and since < 0.45:
+            dx = math.sin(since * 45) * 5.0 * (1 - since / 0.45) * damp
+        rdx, rdy = self._react_move(m, damp)
+        dx, dy = dx + rdx, dy + rdy
+        tilt = math.sin(now * 0.55) * m.tilt if self.animation == "enhanced" and self.ui_state is UiState.IDLE else 0.0
+        return dx, dy, tilt
+
+    def _scaled(self, file: str, factor: float) -> QPixmap:
+        """A layer picture scaled once to its on-screen size (crisp, no per-frame resampling)."""
+        dpr = self.devicePixelRatioF()
+        if self._pix_key != (self.width(), dpr):
+            self._pix.clear()
+            self._pix_key = (self.width(), dpr)
+        cached = self._pix.get(file)
+        if cached is None:
+            raw = QPixmap(str(self.rig.folder / file))  # type: ignore[union-attr]
+            cached = raw.scaled(max(1, round(raw.width() * factor * dpr)), max(1, round(raw.height() * factor * dpr)),
+                                Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            cached.setDevicePixelRatio(dpr)
+            self._pix[file] = cached
+        return cached
+
+    def _draw_rig(self, p: QPainter, now: float, level: float, moving: bool, reduced: bool, sleeping: bool) -> None:
+        rig = self.rig
+        assert rig is not None
+        factor, origin = self._factor, self._origin
+        look_name = rig.look_name(self.ui_state, sleeping, _now() - self._entered)
+        look = rig.looks.get(look_name) or rig.looks["idle"]
+        blink = moving and self._blinking(bool(look.get("blink", True)) and not sleeping)
+        beat = int(now * 9) if moving else 0
+        eyes, glance = None, 0.0
+        if moving and not reduced and look_name == "idle":
+            eyes, glance = self._idle_eyes(_now(), self.animation == "enhanced")
+        if self.state is State.EXECUTING and moving:
+            eyes = "wide"  # the command is running: wide eyes while it runs (when the model has them)
+        kind, started, length = self._react
+        if moving and kind and _now() - started < length:
+            eyes = {"alarm": "wide", "annoyed": "angry", "roll": "angry", "smirk": "angry", "stare": "wide",
+                    "yawn": "sad"}.get(kind, eyes)
+        elif moving and not reduced and look_name == "idle" and self.saving_power and eyes is None:
+            eyes = "sad"  # a low battery: tired eyes
+        placed = rig.compose(look_name, blink=blink, level=level, beat=beat, eyes=eyes)
+
+        # Eyes wander while she works; the whole figure bounces a little with the loudness, like a PNGtuber.
+        eye_dx = math.sin(now * 2.4) * 16 * float(look.get("scan", 0.0)) * factor if moving and not reduced else 0.0
+        eye_dx += glance * 9 * factor
+        if moving and not reduced and look_name in ("idle", "listening"):
+            eye_dx += self._cursor_follow() * 9 * factor  # the eyes follow the mouse
+        bounce = -min(1.0, level) * 20.0 * float(look.get("bounce", 0.0)) * (0.5 if reduced else 1.0) if moving else 0.0
+        dx, dy, tilt = self._body_offset(now, moving, reduced, sleeping)
+        lift = max(dy + bounce, -self._max_rise)  # never so high that the gap above the desk shows
+        if tilt:  # sway around the bottom centre, where the desk is
+            p.translate(self.width() / 2, self.height() - BELOW_DESK)
+            p.rotate(tilt)
+            p.translate(-self.width() / 2, -(self.height() - BELOW_DESK))
+        for item in placed:
+            piece = item.piece
+            if item.role == "desk":
+                continue  # drawn last, where it stands
+            pixmap = self._scaled(piece.file, factor)
+            ex = eye_dx if item.role == "eyes" else 0.0
+            p.drawPixmap(QPointF(origin.x() + piece.x * factor + ex + dx * factor, origin.y() + (piece.y + lift) * factor), pixmap)
+        p.resetTransform()
+        for item in placed:
+            if item.role == "desk":  # she moves behind the desk, the desk stays
+                p.drawPixmap(QPointF(origin.x() + item.piece.x * factor, origin.y() + item.piece.y * factor),
+                             self._scaled(item.piece.file, factor))
+
+        if self.ui_state is UiState.PROCESSING and look_name != "processing_long" and moving:
+            self._draw_thinking_dots(p, now)
+
+    def _draw_thinking_dots(self, p: QPainter, now: float) -> None:
+        """Three small dots in the top right corner while a command is being worked out."""
+        p.setPen(Qt.NoPen)
+        top = 7.5 if self.rig is not None and self.rig.desk is not None else 18.0
+        for i in range(3):
+            phase = (math.sin(now * 6 - i * 0.9) + 1) / 2
+            c = QColor(COLORS[UiState.PROCESSING])
+            c.setAlpha(int(90 + 160 * phase))
+            p.setBrush(c)
+            p.drawEllipse(QPointF(self.width() - 32 + i * 10, top - 1.5 * phase), 2.6, 2.6)
+
+    def _draw_aura(self, p: QPainter, color: QColor, level: float, breathe: float, sleeping: bool) -> None:
+        pulse = 0.0
+        t = _now()
+        if t < self._pulse_until:
+            pulse = (self._pulse_until - t) / 0.7
+        glow_color = color if (pulse == 0 or not self._pulse_ok) else _mix(color, QColor("#ffffff"), 0.6 * pulse)
+        # A drawn placeholder can glow wide; a character fills its window, so the glow has to fade out
+        # before the window edge or it shows up as a pale rectangle.
+        radius = (44 if self.rig is not None else 60) + 6 * breathe + 12 * level
+        glow = QRadialGradient(QPointF(50, 62), radius)
+        base = 14 if sleeping else {UiState.IDLE: 34, UiState.PROCESSING: 58, UiState.ERROR: 70}.get(
+            self.ui_state, 62 + 70 * level)
+        c0 = QColor(glow_color)
+        c0.setAlpha(int(min(190, base + 40 * pulse)))
+        c1 = QColor(glow_color)
+        c1.setAlpha(0)
+        glow.setColorAt(0.25, c0)
+        glow.setColorAt(1.0, c1)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(glow))
+        p.drawEllipse(QPointF(50, 62), radius, radius)
+
+    def _draw_image(self, p: QPainter, pixmap: QPixmap) -> None:
+        box = QRectF(2, 2, 96, 126)
+        ratio = pixmap.width() / max(1, pixmap.height())
+        w = min(box.width(), box.height() * ratio)
+        h = w / ratio
+        target = QRectF(box.center().x() - w / 2, box.bottom() - h, w, h)  # stands on the bottom edge
+        p.setOpacity(0.55 if asleep(self.state) else 1.0)
+        p.drawPixmap(target, pixmap, QRectF(pixmap.rect()))
+        p.setOpacity(1.0)
+
+    def _draw_bust(self, p: QPainter, color: QColor, now: float, level: float, moving: bool, sleeping: bool) -> None:
+        rim = QColor(color)
+        rim.setAlpha(90 if sleeping else 200)
+        dark_top, dark_bottom = QColor("#1b1330"), QColor("#06050a")
+
+        body = QLinearGradient(0, 100, 0, 130)
+        body.setColorAt(0, QColor("#15102a"))
+        body.setColorAt(1, dark_bottom)
+        p.setPen(QPen(rim, 0.9))
+        p.setBrush(body)
+        p.drawPath(SHAPES["shoulders"])
+        p.setBrush(QColor("#0b0814"))
+        p.drawPath(SHAPES["neck"])
+
+        for key in ("horn_l", "horn_r"):
+            p.setPen(QPen(rim, 0.7))
+            p.setBrush(QColor("#0a0713"))
+            p.drawPath(SHAPES[key])
+
+        head = QRadialGradient(QPointF(42, 44), 62)
+        head.setColorAt(0.0, dark_top)
+        head.setColorAt(0.6, QColor("#0d0919"))
+        head.setColorAt(1.0, dark_bottom)
+        p.setPen(QPen(rim, 1.1))
+        p.setBrush(QBrush(head))
+        p.drawPath(SHAPES["head"])
+
+        # Face plate: a darker band the eyes sit in.
+        plate = QPainterPath()
+        plate.addRoundedRect(QRectF(27, 51, 46, 24), 9, 9)
+        p.setPen(QPen(QColor(rim.red(), rim.green(), rim.blue(), 60 if sleeping else 110), 0.6))
+        p.setBrush(QColor(4, 3, 9, 230))
+        p.drawPath(plate)
+
+        # Crest on the brow: a small diamond that holds the state colour.
+        crest = QColor(color)
+        crest.setAlpha(70 if sleeping else 230)
+        p.setPen(Qt.NoPen)
+        p.setBrush(crest)
+        p.drawPath(SHAPES["crest"])
+
+        self._draw_eyes(p, color, now, level, moving, sleeping)
+        self._draw_vents(p, color, now, level, moving, sleeping)
+
+    def _draw_eyes(self, p: QPainter, color: QColor, now: float, level: float, moving: bool, sleeping: bool) -> None:
+        state = self.ui_state
+        eye = _mix(QColor("#ffffff"), color, 0.35 if state is UiState.LISTENING else 0.55)
+        openness = {UiState.IDLE: 0.55, UiState.LISTENING: 1.0 + 0.15 * level, UiState.PROCESSING: 0.7,
+                    UiState.SPEAKING: 0.9, UiState.ERROR: 0.85}[state]
+        look = 0.0
+        if state is UiState.PROCESSING and moving:
+            look = math.sin(now * 3.0) * 2.2  # the eyes scan while it works
+        if sleeping:
+            openness = 0.08
+        for key, side in (("eye_l", -1), ("eye_r", 1)):
+            p.save()
+            cx, cy = 38 if side < 0 else 62, 62
+            p.translate(look, 0)
+            p.translate(cx, cy)
+            p.scale(1.0, max(0.06, openness))
+            p.translate(-cx, -cy)
+            path = SHAPES[key]
+            if not sleeping:
+                glow = QColor(color)
+                glow.setAlpha(110)
+                p.setPen(QPen(glow, 3.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.setBrush(Qt.NoBrush)
+                p.drawPath(path)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(eye.red(), eye.green(), eye.blue(), 120 if sleeping else 255))
+            p.drawPath(path)
+            p.restore()
+
+    def _draw_vents(self, p: QPainter, color: QColor, now: float, level: float, moving: bool, sleeping: bool) -> None:
+        """Three slits on the chin: still when quiet, moving with the voice while speaking."""
+        vent = QColor(color)
+        vent.setAlpha(60 if sleeping else 200)
+        p.setPen(QPen(vent, 1.3, Qt.SolidLine, Qt.RoundCap))
+        for i, x in enumerate((43.5, 50, 56.5)):
+            height = 2.4
+            if self.ui_state is UiState.SPEAKING and moving:
+                height = 2.0 + 6.5 * min(1.0, level * 1.5) * (0.6 + 0.4 * math.sin(now * 14 + i * 1.7))
+            p.drawLine(QPointF(x, 83 - height / 2), QPointF(x, 83 + height / 2))
+
+    def _draw_halo(self, p: QPainter, color: QColor, now: float, moving: bool, reduced: bool, sleeping: bool) -> None:
+        if sleeping or self.ui_state is UiState.IDLE:
+            return
+        c = QColor(color)
+        c.setAlpha(150 if self.ui_state is not UiState.ERROR else 200)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(c, 1.1, Qt.SolidLine, Qt.RoundCap))
+        rect = QRectF(9, 10, 82, 100)
+        if self.ui_state is UiState.PROCESSING and moving:
+            start = int((-now * (180 if not reduced else 90)) % 360 * 16)
+            p.drawArc(rect, start, 80 * 16)
+            p.drawArc(rect, start + 180 * 16, 50 * 16)
+        elif self.ui_state is UiState.LISTENING:
+            p.drawArc(rect, 40 * 16, 100 * 16)
+            p.drawArc(rect, 220 * 16, 100 * 16)
+        elif self.ui_state is UiState.SPEAKING:
+            p.drawArc(rect, 60 * 16, 60 * 16)
+            p.drawArc(rect, 240 * 16, 60 * 16)
+        else:  # ERROR
+            p.drawArc(rect, 0, 360 * 16)
+
+    def _draw_result_line(self, p: QPainter, y: float = 127.0) -> None:
+        """After a command: a thin line under the desk, green when it worked and red when it did not, fading in 0.7 s."""
+        fade = (self._pulse_until - _now()) / 0.7
+        if fade <= 0 or self.animation == "off":
+            return
+        line = QColor("#6ee7a8" if self._pulse_ok else COLORS[UiState.ERROR])
+        line.setAlpha(int(210 * min(1.0, fade)))
+        p.setPen(QPen(line, 1.6, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(14, y), QPointF(86, y))
+
+    def _draw_level_line(self, p: QPainter, color: QColor, level: float, sleeping: bool, y: float = 127.0) -> None:
+        """A thin line under the portrait that grows with the voice: the proof that she hears you."""
+        if self.ui_state not in (UiState.LISTENING, UiState.SPEAKING) or sleeping:
+            return
+        half = 6 + 38 * min(1.0, level * 1.4)
+        line = QColor(color)
+        line.setAlpha(220)
+        p.setPen(QPen(line, 1.6, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(50 - half, y), QPointF(50 + half, y))
