@@ -213,6 +213,10 @@ def engine():
 
 
 def timer_call(outcome, seconds, kind="timer", label=None):
+    if kind == "reminder":  # every reminder lives in the reminder book now (productivity/reminders.py), same reading
+        assert isinstance(outcome, Call) and outcome.tool == "reminder.add", outcome
+        assert outcome.params == {"due": int(NOON + seconds), "text": label}
+        return
     assert isinstance(outcome, Call) and outcome.tool == "timer.set", outcome
     expected = {"seconds": seconds, "kind": kind, **({"label": label} if label else {})}
     assert outcome.params == expected
@@ -271,7 +275,7 @@ def test_too_long_is_refused_in_words_not_set_wrong(engine):
 
 @pytest.mark.parametrize("phrase,params", [
     ("отмени таймер", {}), ("останови таймер", {}), ("отмени все таймеры", {"everything": True}),
-    ("отмени будильник", {"label": "будильник"}), ("отмени напоминание про маму", {"label": "маму"}),
+    ("отмени будильник", {"label": "будильник"}),
     ("Админи таймер.", {}), ("отменить таймер", {}),  # "админи" is how the recogniser wrote "отмени"
 ])
 def test_cancel_phrases(engine, phrase, params):

@@ -64,8 +64,21 @@ def phrases_of(drone: str) -> list[str]:
     said: list[str] = []
     for group in (*character.lines.values(), *EGGS.get(drone, {}).values(), REPLIES):
         for line in group:
-            said += split_for_voice(line)
+            for filled in fill_slots(line):
+                said += split_for_voice(filled)
     return list(dict.fromkeys(said))
+
+
+COMMON_LABELS = ("YouTube", "Telegram", "браузер")  # what is opened most; other names are synthesised when said
+
+
+def fill_slots(line: str) -> list[str]:
+    """A library line with a placeholder (nori/voicelines: {label}, {where}) as it will really be said."""
+    if "{where}" in line:
+        return [line.replace("{where}", ""), line.replace("{where}", " на YouTube")]
+    if "{label}" in line:
+        return [line.replace("{label}", label) for label in COMMON_LABELS]
+    return [line]
 
 
 def main(argv: list[str]) -> int:

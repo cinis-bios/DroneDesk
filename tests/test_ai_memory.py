@@ -87,7 +87,7 @@ def test_the_context_is_not_kept_in_the_history(sent):
     ai = LocalAI(AiConfig())
     ai.context = lambda: "Сейчас среда."
     ask(ai, "привет")
-    assert ai.history[0] == {"role": "user", "content": "привет"}
+    assert ai.history[0] == {"role": "user", "content": "привет", "who": ""}  # who: the drone who talked (none here)
 
 
 def test_the_conversation_survives_a_restart_and_can_be_forgotten(sent, tmp_path):

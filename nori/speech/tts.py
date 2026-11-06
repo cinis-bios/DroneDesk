@@ -76,6 +76,11 @@ def clean_for_speech(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def silence(seconds: float, rate: int) -> np.ndarray:
+    """A pause of this length at this sample rate (float32 zeros: nothing to click or distort)."""
+    return np.zeros(max(0, int(seconds * rate)), dtype=np.float32)
+
+
 class Speaker:
     """Owns the voice and the audio output. say() never blocks the caller."""
 
@@ -102,7 +107,10 @@ class Speaker:
         self.on_end = on_end or (lambda _completed: None)
         self._voice = None
         self._ready = threading.Event()
-        self._requests: queue.Queue[tuple[int, str]] = queue.Queue(maxsize=32)  # a long answer is many sentences
+        self._requests: queue.Queue[tuple[int, str, tuple[float, float]]] = queue.Queue(maxsize=32)  # a long answer is many sentences
+        # The active drone's delivery: (speed factor on top of config.speed, seconds of silence between sentences). Set by
+        # the assistant before each reply (reactions.Reactions.delivery); a phrase keeps the delivery it was queued with.
+        self._delivery: tuple[float, float] = (1.0, 0.0)
         self._generation = 0
         self._lock = threading.Lock()
         self._stream = None
@@ -280,9 +288,14 @@ class Speaker:
         if not append:
             self._clear_audio()
         try:
-            self._requests.put_nowait((generation, text))
+            self._requests.put_nowait((generation, text, self._delivery))
         except queue.Full:
             log.warning("speech queue full, dropping: %s", text[:40])
+
+    def set_delivery(self, speed: float = 1.0, pause: float = 0.0) -> None:
+        """Her pace for what is said next: speed within 0.9-1.1 of the user's setting (beyond that one voice model starts to
+        sound processed), and a pause between sentences (plain silence: no pitch or time stretching, no artefacts)."""
+        self._delivery = (max(0.9, min(1.1, float(speed))), max(0.0, min(0.8, float(pause))))
 
     def stop(self) -> None:
         with self._lock:
@@ -328,7 +341,7 @@ class Speaker:
         import time
 
         while True:
-            generation, text = self._requests.get()
+            generation, text, (pace, pause) = self._requests.get()
             self._taking = True
             if not self._ready.wait(timeout=300):  # a model on a processor can take minutes on a cold start
                 log.error("voice never became ready; dropping a phrase")
@@ -359,7 +372,7 @@ class Speaker:
                 continue
             from piper import SynthesisConfig
 
-            syn = SynthesisConfig(length_scale=1.0 / max(0.5, min(2.0, self.config.speed)),
+            syn = SynthesisConfig(length_scale=1.0 / max(0.5, min(2.0, self.config.speed * pace)),
                                   volume=max(0.0, min(1.0, self.config.volume)))
             self.current_text = text
             self._speaking = True
@@ -368,12 +381,12 @@ class Speaker:
             completed = True
             try:
                 if xtts is not None:
-                    completed = self._say_xtts(xtts, text, generation)
+                    completed = self._say_xtts(xtts, text, generation, pace, pause)
                     chunks = ()
                 else:
                     chunks = voice.synthesize(text, syn_config=syn)
                 # One chunk per sentence: the first sentence plays while the rest is synthesised.
-                for chunk in chunks:
+                for index, chunk in enumerate(chunks):
                     if generation != self._generation:
                         completed = False
                         break
@@ -383,6 +396,8 @@ class Speaker:
                         if generation != self._generation:
                             completed = False
                             break
+                    if index and pause:
+                        samples = np.concatenate([silence(pause, rate), samples])  # her pause between two sentences
                     with self._buffer_lock:
                         self._buffer = np.concatenate([self._buffer, samples])
                 # Wait for the audio to drain only when nothing else is queued. Waiting after every
@@ -406,7 +421,7 @@ class Speaker:
                 self.on_level(0.0)
                 self.on_end(completed)
 
-    def _say_xtts(self, xtts: XttsClient, text: str, generation: int) -> bool:
+    def _say_xtts(self, xtts: XttsClient, text: str, generation: int, pace: float = 1.0, pause: float = 0.0) -> bool:
         """Sentence by sentence into the audio buffer. False when it was cut off.
 
         On a processor the model makes speech about half as fast as it is spoken, so a sentence started at its first chunk
@@ -414,8 +429,10 @@ class Speaker:
         import time
 
         volume = max(0.0, min(1.0, self.config.volume))
-        speed = max(0.5, min(2.0, self.config.speed))
-        for sentence in split_for_voice(text):
+        speed = round(max(0.5, min(2.0, self.config.speed * pace)), 2)
+        for number, sentence in enumerate(split_for_voice(text)):
+            if number and pause:
+                self._append_audio(silence(pause, XTTS_RATE))  # her pause between two sentences
             stream = xtts.speak(sentence, self._xtts_voice, speed)
             started = time.perf_counter()
             held: list[np.ndarray] = []

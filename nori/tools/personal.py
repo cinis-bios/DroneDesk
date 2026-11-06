@@ -89,7 +89,9 @@ def register_knowledge(registry: Registry, store: Knowledge) -> None:
 
 # ----------------------------------------------------------------- schedule
 
-def register_schedule(registry: Registry, schedule: Schedule, remind_minutes: int = 10) -> None:
+def register_schedule(registry: Registry, schedule: Schedule, remind_minutes: int = 10, google_day=None) -> None:
+    """`google_day`: (date) -> [(epoch, title)] of the connected Google Calendar, merged into the day's answer; a Google
+    failure is said after the local part, never instead of it."""
     def add(start: int, title: str, repeat: str = "") -> Result:
         if start <= schedule.clock() and not repeat:
             return Result.fail("Это время уже прошло.")
@@ -104,7 +106,21 @@ def register_schedule(registry: Registry, schedule: Schedule, remind_minutes: in
 
     def on_day(date: str = "") -> Result:
         day = dt.date.fromisoformat(date) if date else dt.datetime.fromtimestamp(schedule.clock()).date()
-        return Result.done(schedule.describe_day(day))
+        if google_day is None:
+            return Result.done(schedule.describe_day(day))
+        try:
+            extra = google_day(day)
+        except Exception as error:  # noqa: BLE001 - offline, revoked: the local schedule is still answered
+            return Result.done(f"{schedule.describe_day(day)} Google Календарь сейчас недоступен.", detail=type(error).__name__)
+        if not extra:
+            return Result.done(schedule.describe_day(day))
+        today = dt.datetime.fromtimestamp(schedule.clock()).date()
+        own = [(m, e.title if e.all_day else f"в {clock_of(m)} {e.title}") for m, e in schedule.on_day(day)]
+        merged = sorted(own + [(m, f"в {clock_of(m)} {title}") for m, title in extra])
+        name = day_name(day, today)
+        parts = [text for _m, text in merged[:6]]
+        more = f" И ещё {len(merged) - 6}." if len(merged) > 6 else ""
+        return Result.done(f"{name.capitalize()}: {', '.join(parts)}.{more}")
 
     def next_event() -> Result:
         found = schedule.next_one()
@@ -150,6 +166,8 @@ def google_calendar_url(start: float, title: str, minutes: int = 60) -> str:
 
 
 def register_google(registry: Registry, opener: Callable[[str], object] = webbrowser.open) -> None:
+    """Google in the browser: what works with no account connected. "Создай встречу в гугл календаре" uses the Calendar
+    API instead once Google Calendar is connected (`gcal.create` in the registry and the connector ready)."""
     def new(what: str) -> Result:
         opener(GOOGLE_NEW[what])
         return Result.done("Открываю новую встречу в Google Meet." if what == "meet" else f"Создаю {_LABELS[what]}.")
@@ -159,6 +177,9 @@ def register_google(registry: Registry, opener: Callable[[str], object] = webbro
         return Result.done(f"Открываю {_LABELS[what]}.")
 
     def event(start: int, title: str) -> Result:
+        api = registry.get("gcal.create")
+        if api is not None and not registry.unavailable(api):
+            return registry.execute("gcal.create", {"start": start, "title": title})
         opener(google_calendar_url(start, title))
         return Result.done(f"Открыла новое событие в календаре Google на {clock_of(start)}. Проверь и нажми «Сохранить».")
 

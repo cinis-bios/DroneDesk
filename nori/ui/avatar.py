@@ -59,6 +59,7 @@ def _cursor() -> QPoint:
 
 NIGHT = (23, 5)  # from, to (hours): she blinks slowly and breathes slowly
 ASPECT = 1.3  # window height / width
+MOOD_EYES_S = 4.0  # how long her mood shows in her eyes after a reply
 # Room kept around a character that has a desk (in pixels of her picture / of the window): what she does must not be
 # cut off by the edge of the window.
 MOVE_UP = 24  # canvas pixels above her: the hop, the lean, the bounce with the voice
@@ -159,6 +160,7 @@ class Avatar(QWidget):
         self._glance_until = self._quirk_until = 0.0
         self._glance_dir = 1.0
         self._quirk_eyes = ""
+        self._mood_eyes: tuple[str, float] = ("", 0.0)  # (eye set, until): her mood after a reply (reactions.py)
         self._state_entered = _now()  # any change of assistant state (EXECUTING is not a UI state)
         self.setFixedSize(size, int(size * ASPECT))
         self.setToolTip("DroneDesk: клик переключает «слушаю команду» и «жду имя», правая кнопка: меню")
@@ -263,7 +265,13 @@ class Avatar(QWidget):
     # ------------------------------------------------------------- inputs
 
     def react(self, kind: str) -> None:
-        """A short movement for an event: timer (hops), alarm (shakes), charge / click / land (one hop), annoyed (shakes)."""
+        """A short movement for an event: timer (hops), alarm (shakes), charge / click / land (one hop), annoyed (shakes).
+        "eyes:<set>" is no movement: her mood shows in her eyes (angry | sad | wide) for a few seconds. The eye sets are
+        the PNGtuber's own; a model without that set keeps its usual eyes (rig.compose falls back)."""
+        if kind.startswith("eyes:"):
+            self._mood_eyes = (kind[5:], _now() + MOOD_EYES_S)
+            self.update()
+            return
         length = {"timer": 1.8, "alarm": 2.2, "charge": 0.7, "click": 0.35, "land": 0.4, "annoyed": 1.2, "wake": 0.7,
                   "settle": 0.9, "swap": 0.4, "glitch": 0.45, "roll": 1.4, "smirk": 1.4, "bounce": 1.2, "tie": 1.2,
                   "stare": 2.0, "yawn": 1.8}.get(kind, 0.5)
@@ -616,6 +624,8 @@ class Avatar(QWidget):
                     "yawn": "sad"}.get(kind, eyes)
         elif moving and not reduced and look_name == "idle" and self.saving_power and eyes is None:
             eyes = "sad"  # a low battery: tired eyes
+        if moving and eyes is None and not sleeping and self._mood_eyes[0] and _now() < self._mood_eyes[1]:
+            eyes = self._mood_eyes[0]  # her mood about what just happened (annoyed, worried, surprised)
         placed = rig.compose(look_name, blink=blink, level=level, beat=beat, eyes=eyes)
 
         # Eyes wander while she works; the whole figure bounces a little with the loudness, like a PNGtuber.

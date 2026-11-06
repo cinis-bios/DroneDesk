@@ -16,6 +16,7 @@ from __future__ import annotations
 import difflib
 import logging
 import queue
+import random
 import re
 import threading
 import time
@@ -24,12 +25,18 @@ from typing import Any, Callable, Protocol
 
 from .ai import LocalAI, Proposal
 from .calibration import MAX_LEARNED, NameCalibration
-from .commands.engine import Ask, Call, Compound, Engine, NoMatch, Reply
+from .commands.engine import Ask, Call, Compound, Engine, NoMatch, Plan, Reply
 from .commands.repair import repair
 from .commands.normalize import normalize
 from .config import Settings
 from .idle import presence as _presence
+from .productivity.permissions import Permissions
+from .productivity.plan import Executor, PlanError
+from .productivity.plan import check as check_plan
+from .reactions import Reactions, classify
 from .tools.base import Registry, Result, Risk
+
+IDLE_EVERY_S = (15 * 60.0, 30 * 60.0)  # an idle remark at most this often (random within), and only in a quiet stretch
 
 log = logging.getLogger("nori.assistant")
 
@@ -114,11 +121,31 @@ HELP_TEXT = (
 )
 
 
+_ORDINALS = {"первый": 0, "первую": 0, "первое": 0, "первая": 0, "один": 0, "второй": 1, "вторую": 1, "второе": 1, "вторая": 1,
+             "два": 1, "третий": 2, "третью": 2, "третье": 2, "третья": 2, "три": 2, "четвертый": 3, "четвертую": 3,
+             "четвертое": 3, "четыре": 3}
+
+
+def pick_option(answer: str, options: list[str]) -> int | None:
+    """"второй", "2", "отчёт за май": which of the offered options was meant (None: not clear)."""
+    said = normalize(answer)
+    digits = re.findall(r"\d+", said)
+    if digits and 1 <= int(digits[0]) <= len(options):
+        return int(digits[0]) - 1
+    for word in said.split():
+        if word in _ORDINALS and _ORDINALS[word] < len(options):
+            return _ORDINALS[word]
+        if word in ("последний", "последнюю", "последнее", "последняя"):
+            return len(options) - 1
+    hits = [i for i, option in enumerate(options) if said and (said in normalize(option) or normalize(option) in said)]
+    return hits[0] if len(hits) == 1 else None
+
+
 class Assistant:
     def __init__(self, settings: Settings, engine: Engine, registry: Registry, speaker: SpeakerLike,
                  listener: ListenerLike | None, ui: Ui, ai: LocalAI | None = None,
                  clock: Callable[[], float] = time.time, threaded: bool = True, latinizer=None, entities=None, presence=None,
-                 timers=None, schedule=None) -> None:
+                 timers=None, schedule=None, reminders=None) -> None:
         self.settings = settings
         self.engine = engine
         self.registry = registry
@@ -138,6 +165,15 @@ class Assistant:
         self.calibration: NameCalibration | None = None  # the name calibration in progress: it takes every phrase
         self.timers = timers  # timers.TimerBook: what falls due is announced from tick()
         self.schedule = schedule  # schedule.Schedule: meetings and repeating reminders, announced the same way
+        services = getattr(registry, "services", None)
+        # productivity/reminders.ReminderBook: every "напомни …", said from tick() and shown on the reminder card
+        self.reminders = reminders if reminders is not None else (services.reminders if services is not None else None)
+        # Who may run what without asking (productivity/permissions.py): deterministic, the model has no say in it
+        self.permissions = Permissions(getattr(getattr(settings, "productivity", None), "grants", ()) or ())
+        self._plan_cancel = threading.Event()
+        self._deferred: list = []  # reminders that fell due while the user was talking to her: said once that is over
+        self._deferred_since = 0.0
+        self.on_reminder = None  # set by the application: (reminders.Due) -> show the reminder card
         self._born = clock()
         self._resume: State | None = None  # an announcement from sleep: the state to go back to when it is said
         self._last_spoken = ""  # for "повтори"
@@ -167,6 +203,12 @@ class Assistant:
         self._heard: tuple[str, dict] = ("", {})  # the last command as heard, with its word readings: for a retry
         self._readings = ("", "")  # the last phrase as the live and the second recogniser read it (hearing check)
         self._recent_said: list[tuple[float, str]] = []  # (when, text) of her own recent speech
+        # Her personality at work (reactions.py): her lines, her mood, her pace. Words only, never which command runs.
+        self.reactions = Reactions(clock)
+        self.reactions.set_character(self.character)
+        self._last_fact: Result | None = None  # the last command's result as the tool wrote it
+        self._last_activity = clock()  # the last phrase heard or answer given: an idle remark waits for a quiet stretch
+        self._next_idle = clock() + random.uniform(*IDLE_EVERY_S)
         if threaded:
             threading.Thread(target=self._work, name="nori-worker", daemon=True).start()
 
@@ -210,7 +252,16 @@ class Assistant:
         now = self.clock()
         self._recent_said = [(t, s) for t, s in self._recent_said if now - t < 15][-6:] + [(now, text)]
         self._last_busy = now
+        deliver = getattr(self.speaker, "set_delivery", None)
+        if deliver is not None and not append:
+            deliver(*self.reactions.delivery())  # her pace and pauses, with her mood in them (same voice model)
         self.speaker.say(text, append=append)
+
+    def _show_mood(self) -> None:
+        """Her eyes follow her mood for a few seconds (the avatar's own eye sets; none = her usual eyes)."""
+        eyes = self.reactions.eyes()
+        if eyes and self.on_event is not None:
+            self.on_event(f"eyes:{eyes}")
 
     @property
     def last_said(self) -> str:
@@ -286,7 +337,7 @@ class Assistant:
         self.awake_until = self.clock() + self.settings.wake.click_window_s
         self._set(State.LISTENING)
         self._listening_shown = True
-        self.ui.bubble(self.character.line("listening", "Слушаю..."), "status")
+        self.ui.bubble(self.reactions.pick("listening") or self.character.line("listening", "Слушаю..."), "status")
         if self.ai is not None and self.settings.ai.enabled:
             self.ai.warm_up()
 
@@ -308,6 +359,7 @@ class Assistant:
         started cannot be taken back (a window already closed stays closed), but nothing after it runs and she says nothing."""
         self._job_epoch += 1
         self._cancel_ai.set()
+        self._plan_cancel.set()
         self._held = None
         self._pending_confirm = self._pending_ask = None
         self._say_first = ""
@@ -443,6 +495,7 @@ class Assistant:
             self.awake_until = now + 5  # the calibration owns the microphone until the dialog ends it
         self._watch_presence(now)
         self._check_timers()
+        self._maybe_idle_remark(now)
         if self._held is not None and now > self._held[1]:
             held_text, _until, held_doubtful = self._held
             self._held = None
@@ -470,7 +523,7 @@ class Assistant:
 
     def _check_timers(self) -> None:
         """A timer, reminder or alarm fell due: say so. Not while the name calibration has the microphone."""
-        if (self.timers is None and self.schedule is None) or self.calibration is not None:
+        if (self.timers is None and self.schedule is None and self.reminders is None) or self.calibration is not None:
             return
         if not self._voiced(announcing=True) and self.clock() - self._born < VOICE_WAIT_S:
             return  # just started: a missed reminder is better said aloud once the voice is loaded than lost under the greeting
@@ -483,6 +536,40 @@ class Assistant:
                 self._event("timer")
                 prefix = "Пока меня не было. " if late > 90 else ""
                 self._announce(f"{self.character.line('reminder')} {prefix}{words}".strip())
+        if self.reminders is not None:
+            fresh = self.reminders.pop_due()
+            if fresh and not self._deferred:
+                self._deferred_since = self.clock()
+            self._deferred += fresh
+            if self._deferred and self._may_interrupt():
+                due, self._deferred = self._deferred, []
+                for item in due:
+                    self._remind(item)
+
+    REMINDER_PATIENCE_S = 120  # a reminder waits at most this long for a conversation to end
+
+    def _may_interrupt(self) -> bool:
+        """A reminder does not cut into a conversation: not while she listens for an answer, thinks or works, unless it has
+        waited too long already."""
+        busy = (self.state in (State.LISTENING, State.THINKING, State.EXECUTING) or self._pending_ask is not None
+                or self._pending_confirm is not None or self._generating)
+        return not busy or self.clock() - self._deferred_since > self.REMINDER_PATIENCE_S
+
+    def _remind(self, due) -> None:
+        """One reminder: her own lead-in, the fact verbatim, the card. Quiet reminders: card and bubble, no voice."""
+        lead = (self.reactions.pick("reminder") if self.reactions.profile is not None else "") or self.character.line("reminder")
+        text = f"{lead} {due.words}".strip()
+        self._event("timer")
+        if self.on_reminder is not None:
+            try:
+                self.on_reminder(due)
+            except Exception:  # noqa: BLE001 - the card failing must not lose the spoken reminder
+                log.exception("reminder card failed")
+        quiet = getattr(getattr(self.settings, "productivity", None), "quiet_reminders", False)
+        if quiet:
+            self.ui.bubble(text, "success")
+            return
+        self._announce(text)
 
     def _announce(self, text: str) -> None:
         """Words she was asked to say at a set time. Not a command: it opens no microphone and changes nothing she waits
@@ -496,6 +583,28 @@ class Assistant:
             self._set(State.SPEAKING)
             if asleep:
                 self._resume = State.SLEEPING
+
+    def _maybe_idle_remark(self, now: float) -> None:
+        """Now and then, in a long quiet stretch, one line of her own. Never while anything is said, composed, asked or
+        running; never right after the user spoke; not when nobody is there or the screen is locked; never the same line
+        twice in a row. Shown in the bubble; said aloud only with `ui.idle_voice` (off by default). `ui.idle_remarks`
+        switches it off altogether."""
+        if not self.settings.ui.idle_remarks or now < self._next_idle:
+            return
+        if (self.state is not State.WAITING or self._speech_busy() or self._generating or self.calibration is not None
+                or self._pending_ask is not None or self._pending_confirm is not None or self.power_saver
+                or now - self._last_activity < IDLE_EVERY_S[0] / 3):
+            return
+        self._next_idle = now + random.uniform(*IDLE_EVERY_S)
+        idle, locked = self._presence()
+        if locked or idle > 10 * 60:
+            return  # nobody to say it to
+        line = self.reactions.pick("idle") if self.reactions.profile is not None else ""
+        if not line:
+            return
+        self.ui.bubble(line, "reply")
+        if self.settings.ui.idle_voice and not self.settings.voice.quiet:
+            self._speak(line)
 
     def _watch_presence(self, now: float) -> None:
         """Automatic sleep: nobody at the keyboard (or the screen is locked) -> close the microphone; back -> wake."""
@@ -514,8 +623,10 @@ class Assistant:
     # ============================================================ speech in
 
     def set_character(self, character) -> None:
-        """Another drone is active: her name (and only hers) wakes the assistant from now on."""
+        """Another drone is active: her name (and only hers) wakes the assistant from now on, and her personality speaks.
+        Nothing of the previous drone's mood or recent lines carries over (reactions.Reactions.set_character)."""
         self.character = character
+        self.reactions.set_character(character)
         self._held = None
 
     def _wake_forms(self, extra_weak: tuple[str, ...] = ()) -> tuple[set[str], set[str]]:
@@ -760,6 +871,7 @@ class Assistant:
             log.info("the same command twice in a row: once")
             return
         self._last_submit = (normalize(text), now)
+        self._last_activity = now
         self.ui.bubble(text, "heard")
         self._cancel_ai.set()
         if self._threaded:
@@ -783,7 +895,7 @@ class Assistant:
                 self._handle(job[0], job[1])
             except Exception:  # noqa: BLE001 - one bad command must not stop the worker
                 log.exception("command failed")
-                self._finish(Result.fail(self.character.line("failure", "Что-то пошло не так.")))
+                self._finish(Result.fail("Что-то пошло не так."))  # her own remark follows it (_finish)
 
     def _handle(self, text: str, doubtful: dict | None = None) -> None:
         self._cancel_ai = threading.Event()
@@ -829,18 +941,42 @@ class Assistant:
             if isinstance(outcome, Call) and outcome.params.get("query"):
                 text, outcome = self._entities_then_respell(text, outcome, doubtful or {})
 
-        if isinstance(outcome, Compound):
+        if isinstance(outcome, Plan):
+            self._run_plan(outcome)
+        elif isinstance(outcome, Compound):
             self._run_compound(outcome)
         elif isinstance(outcome, Call):
             self._run(outcome)
         elif isinstance(outcome, Ask):
             self._pending_ask = outcome
-            self._say(outcome.question, "status")
+            self.reactions.feel("unknown")
+            question = self.reactions.lead("confusion", outcome.question) if self.reactions.profile else outcome.question
+            self._say(question, "status")
             self._set(State.LISTENING)
         elif isinstance(outcome, Reply):
             self._finish(Result(outcome.ok, outcome.text))
-        else:
+        elif not self._social(text):
             self._converse(text)
+
+    def _social(self, text: str) -> bool:
+        """A short social phrase that is no command ("спасибо", "ты кто?", "мне скучно", "почему не работает?"): her own
+        line, at once, without the language model. "Расскажи что-нибудь интересное" is answered from her library too:
+        measured 2026-11-06, granite4.1:3b and qwen3:1.7b both made up "facts" for it (solid water on Jupiter, a selenium
+        element "bred in 1957"), while her library holds checked ones in her own manner. Every other question the
+        engine does not know still goes to the model. False: not hers to answer."""
+        if self.reactions.profile is None:
+            return False
+        kind = classify(normalize(text))
+        if kind is None:
+            return False
+        if kind == "frustration":
+            self._finish(Result.done(self.reactions.explain_failure(self._last_fact)), tool=None)
+            return True
+        line = self.reactions.social(kind)
+        if not line:
+            return False
+        self._finish(Result.done(line), tool=None)
+        return True
 
     @staticmethod
     def _keep_capitals(call: Call, phrase: str) -> None:
@@ -919,7 +1055,7 @@ class Assistant:
             if call.tool.startswith("assistant."):
                 continue
             tool = self.registry.get(call.tool)
-            if tool is None or tool.risk is Risk.HIGH:
+            if tool is None or self.permissions.needs_confirmation(tool):
                 self._finish(Result.fail("Одну из этих команд я пока не могу выполнить, поэтому не делаю ни одной."))
                 return
         self._set(State.EXECUTING)
@@ -939,6 +1075,58 @@ class Assistant:
         self._say_first = " ".join(said)  # "который час и какая дата": both answers, not only the last
         self._run(compound.calls[-1])
 
+    def _run_plan(self, plan: Plan) -> None:
+        """Steps that pass results along (productivity/plan.py). Checked as a whole first: a step that needs to be
+        confirmed, does not exist or cannot run now means none of them runs."""
+        try:
+            check_plan(plan.steps)
+        except PlanError as error:
+            self._finish(Result.fail("Слишком сложная просьба: разбейте её на части.", str(error)))
+            return
+        for step in plan.steps:
+            tool = self.registry.get(step.tool)
+            if tool is None:
+                self._finish(Result.fail("Одну из этих команд я пока не умею, поэтому не делаю ни одной."))
+                return
+            if self.permissions.needs_confirmation(tool):
+                self._finish(Result.fail("Одну из этих команд нужно подтверждать отдельно, поэтому не делаю ни одной."))
+                return
+            reason = self.registry.unavailable(tool)
+            if reason and not step.optional:
+                self._finish(Result.fail(reason))
+                return
+        self._set(State.EXECUTING)
+        self._plan_cancel = threading.Event()
+        result = Executor(self.registry).run(plan.steps, self._plan_cancel)
+        self._plan_finished(result, plan)
+
+    def _plan_finished(self, result, plan: Plan) -> None:
+        if self._cancelled():
+            return
+        outcome = self._plan_outcome(result)
+        if isinstance(outcome, Ask):
+            self._pending_ask = outcome
+            self._say(outcome.question, "status")
+            self.awake_until = self.clock() + 20
+            self._set(State.LISTENING)
+            return
+        last = plan.steps[min(len(result.results), len(plan.steps)) - 1].tool if result.results else ""
+        self._finish(Result(outcome.ok, outcome.text), last)
+
+    def _plan_outcome(self, result):
+        """A finished plan as a Reply, or, paused at a choice, an Ask whose answer resumes it."""
+        if result.choice is None:
+            return Reply(result.say or ("Готово." if result.ok else "Не получилось."), ok=result.ok)
+        choice = result.choice
+
+        def resume(answer: str):
+            index = pick_option(answer, choice.options)
+            if index is None:
+                return Reply("Не поняла, какой именно. Отменяю.", ok=False)
+            return self._plan_outcome(choice.resume(index))
+
+        return Ask(choice.question, resume)
+
     def _run(self, call: Call, confirmed: bool = False) -> None:
         if self._cancelled():
             return
@@ -949,14 +1137,17 @@ class Assistant:
         if tool is None:
             self._finish(Result.fail("Эта команда пока не поддерживается."))
             return
-        if tool.risk is Risk.HIGH and not confirmed:
+        if not confirmed and self.permissions.needs_confirmation(tool, from_model=call.intent == "ai"):
             try:
                 params = self.registry.validate(call.tool, call.params)
             except Exception as error:  # noqa: BLE001
                 self._finish(Result.fail("Не поняла параметры команды.", str(error)))
                 return
             self._pending_confirm = Call(call.tool, params, call.intent)
-            question = tool.confirm_text(params) if tool.confirm_text else "Подтверди: выполнить?"
+            question = self.permissions.question(tool, params) if tool.confirm_text or tool.access.value != "high" \
+                else "Подтверди: выполнить?"
+            if self.reactions.profile is not None and self.reactions.lines.get("confirm"):
+                question = self.reactions.lead("confirm", question)  # her lead-in; the question itself is the permission's
             self._say(f"{question} Скажи «да» или «нет».", "status")
             self.awake_until = self.clock() + 20
             self._set(State.LISTENING)
@@ -972,7 +1163,7 @@ class Assistant:
                 self._keep_capitals(again, fixed)
                 self.ui.bubble(fixed, "heard")
                 result = self.registry.execute(again.tool, again.params)
-        self._finish(result)
+        self._finish(result, call.tool, call.params)
 
     def _assistant_tool(self, tool: str, params: dict | None = None) -> None:
         if tool == "assistant.character":
@@ -989,16 +1180,22 @@ class Assistant:
                 self.set_character(character)
                 if self.on_character is not None:
                     self.on_character(character.id)  # the application changes the avatar, the persona, the settings
-                from .eggs import egg_line
+                self.reactions.feel("switch")
+                first = self.reactions.switch_line()  # her first words as the new drone (about the one she replaced, now and then)
+                if not first:
+                    from .eggs import egg_line
 
-                arrive = egg_line(character.id, "arrive") if self.settings.ui.easter_eggs else ""  # her first words as the new drone
-                self._finish(Result.done(f"{character.line('greeting', f'Теперь я {character.name}.')} {arrive}".strip()))
+                    arrive = egg_line(character.id, "arrive") if self.settings.ui.easter_eggs else ""
+                    first = f"{character.line('greeting', f'Теперь я {character.name}.')} {arrive}".strip()
+                self._finish(Result.done(first), tool=None)
             return
         if tool == "assistant.stop":
             self.speaker.stop()
             self._set(State.LISTENING)
         elif tool == "assistant.sleep":
-            self._speak(self.character.line("sleep", "Хорошо, отдыхаю."))
+            goodbye = re.search(r"\bпока\b", normalize(self._heard[0]))  # "пока" is a goodbye, not just "спи"
+            line = self.reactions.pick("farewell" if goodbye else "sleep") or self.character.line("sleep", "Хорошо, отдыхаю.")
+            self._speak(line)
             self.ui.bubble("Сплю. Нажми горячую клавишу или кликни, чтобы разбудить.", "status")
             self.sleep()
         elif tool == "assistant.help":
@@ -1063,6 +1260,18 @@ class Assistant:
             self._speak(sentence, append=len(spoken) > 1)
             self.ui.bubble(" ".join(spoken), "reply")
 
+        # Who answers and in what mood: the active drone's history only (no stale personality from the previous drone),
+        # and one line about how she feels right now.
+        self.ai.character_id = self.character.id
+        self.ai.mood_note = self.reactions.mood_note()
+        # Two-stage routing: the category of the request picks the few extra tools the model sees (never high-risk ones),
+        # and only the saved memories that share words with the request go into the prompt.
+        from .productivity import routing
+
+        self.ai.extra_tools = routing.tools_for(text, self.registry)
+        services = getattr(self.registry, "services", None)
+        relevant = services.memory.relevant(text) if services is not None else []
+        self.ai.memory_note = ("Сохранено пользователем: " + "; ".join(relevant) + ".") if relevant else ""
         self._generating = True
         try:
             answer = self.ai.ask(text, on_sentence, self._cancel_ai)
@@ -1081,6 +1290,10 @@ class Assistant:
                 return
             tool = self.registry.get(answer.tool)
             known = {k: v for k, v in answer.params.items() if tool is None or k in tool.params}  # an invented extra is dropped
+            if tool is not None:
+                from .productivity.routing import repair as repair_params
+
+                known = repair_params(tool, known, self.clock())  # one pass over the usual slips; the registry still decides
             self._run(Call(answer.tool, known, "ai"))
             return
         if answer is None:
@@ -1094,16 +1307,28 @@ class Assistant:
     def _say(self, text: str, kind: str) -> None:
         if self._cancelled():
             return
+        text = self.reactions.own_grammar(text)
         self.ui.bubble(text, kind)
         self._speak(text)
+        self._show_mood()
 
-    def _finish(self, result: Result) -> None:
+    def _finish(self, result: Result, tool: str | None = "", params: dict | None = None) -> None:
+        """Say how it went. `tool`: the command that produced the result, so her manner can frame it (reactions.present;
+        "" = no command, e.g. the engine's own reply); None = the text already is her own words, said as it is."""
         if self._cancelled():
             return  # cancelled by sleep: no result, no speech, no change of state
+        self._last_activity = self.clock()
+        if tool is not None:
+            self._last_fact = result  # what the tool itself said: "почему не работает?" explains this, not her remark
+        if tool is not None and self.reactions.profile is not None:
+            framed = self.reactions.present(tool, params or {}, result.ok, result.say)
+            result = Result(result.ok, framed, result.detail)
         if self._say_first:
             first, self._say_first = self._say_first, ""
             result = Result(result.ok, f"{first} {result.say}", result.detail)
+        result = Result(result.ok, self.reactions.own_grammar(result.say), result.detail)
         self.last_result = result
+        self._show_mood()
         shown = result.say
         if not result.ok and result.detail and len(result.detail) <= 90:
             shown = f"{result.say}\nПричина: {result.detail}"  # the user sees why, not just that it failed

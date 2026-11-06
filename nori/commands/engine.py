@@ -21,9 +21,10 @@ from typing import Any, Callable, Protocol
 
 from .intent import simplify
 from .normalize import normalize
-from .outcomes import Ask, Call, Compound, NoMatch, Outcome, Reply  # noqa: F401 - the outcomes are imported from here everywhere
+from .outcomes import Ask, Call, Compound, NoMatch, Outcome, Plan, Reply  # noqa: F401 - the outcomes are imported from here everywhere
 from .parsers import (clock_time, format_number, parse_duration, parse_keys, parse_level, parse_timestamp, seconds_until,
                       split_duration)
+from .productivity import ProductivityRules
 from .workspace import WorkspaceRules
 
 # ---------------------------------------------------------------- targets
@@ -51,7 +52,7 @@ _MEDIA = r"(?:видео|ролик\w*|клип\w*|музык\w*|трек\w*|п�
 _SEEK = r"(?:поставь|перемотай|промотай|перейди|начни|включи|запусти|воспроизведи|мотни|давай)"
 
 
-class Engine(WorkspaceRules):
+class Engine(ProductivityRules, WorkspaceRules):
     def __init__(self, resolver: Resolver, clock: Callable[[], float] = time.time, music: str = "youtube") -> None:
         self.resolver = resolver
         self.clock = clock
@@ -66,6 +67,7 @@ class Engine(WorkspaceRules):
             ("assistant.repeat", self._repeat),
             ("assistant.quiet", self._quiet),
             ("assistant.easter", self._easter),
+            ("productivity.reminders", self._p_reminders),
             ("timer", self._timer),
             ("system.battery", self._battery),
             ("calc", self._calc),
@@ -73,11 +75,17 @@ class Engine(WorkspaceRules):
             ("workspace.voice", self._voice_volume),
             ("workspace.stopwatch", self._stopwatch),
             ("workspace.repeating", self._repeating),
+            ("productivity.agenda", self._p_agenda),
             ("workspace.plans", self._plans),
+            ("productivity.memory", self._p_memory),
             ("workspace.facts", self._facts),
             ("workspace.tasks", self._tasks),
             ("workspace.notes", self._notes),
+            ("productivity.connectors", self._p_connectors),
+            ("productivity.mail", self._p_mail),
             ("workspace.google", self._google),
+            ("productivity.documents", self._p_documents),
+            ("productivity.open_about", self._p_open_about),
             ("workspace.office", self._office),
             ("workspace.clipboard", self._clipboard),
             ("workspace.editing", self._editing),
@@ -106,8 +114,11 @@ class Engine(WorkspaceRules):
             ("telegram.open_chat", self._telegram_chat),
             ("music", self._music),
             ("web.youtube", self._youtube),
+            ("productivity.files", self._p_files),
+            ("productivity.web", self._p_web),
             ("web.search", self._search),
             ("files.create_folder", self._create_folder),
+            ("productivity.projects", self._p_projects),
             ("open", self._open),
             ("close", self._close),
         ]
@@ -129,6 +140,9 @@ class Engine(WorkspaceRules):
         text = simplify(raw)
         if not text:
             return NoMatch(raw)
+        flow = self.workflow(text)  # steps that pass results along: before "и" splits them into unrelated commands
+        if flow is not None:
+            return flow
         compound = self._compound(text)
         if compound is not None:
             return compound

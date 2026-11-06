@@ -29,6 +29,7 @@ OUT_RATE = 24000
 CACHE_FILES = 1500
 PHRASE_TIMEOUT = 300  # seconds of silence from the worker before it is taken as hung: with memory short it can be slow, not dead
 MAX_CHARS = 170  # the model's limit for Russian is 182 characters a piece; beyond it the voice falls apart
+PRERENDER_TOLERANCE = 0.08  # a phrase rendered ahead at speed 1.0 is used for any speed this close to it
 
 
 class XttsError(Exception):
@@ -194,6 +195,10 @@ class XttsClient:
         text = speakable(text)
         key = line_key(text, speed)
         ready = self._stored(voice, key)
+        if ready is None and abs(speed - 1.0) <= PRERENDER_TOLERANCE:
+            # scripts/prerender_voices.py renders her lines at speed 1.0. A user speed of 0.98 (or her own pace of 1.03)
+            # used to miss every one of them and synthesise the phrase again, seconds later; a few per cent is inaudible.
+            ready = self._stored_prerendered(voice, line_key(text, 1.0))
         if ready is not None:
             yield ready
             return
@@ -269,6 +274,14 @@ class XttsClient:
             except (OSError, ValueError):
                 pass
         return None
+
+    @staticmethod
+    def _stored_prerendered(voice: str, key: str) -> np.ndarray | None:
+        path = Path(voice) / "lines" / f"{key}.npy"
+        try:
+            return np.load(path, allow_pickle=False).astype(np.float32) if path.is_file() else None
+        except (OSError, ValueError):
+            return None
 
     def _store(self, key: str, voice: str, audio: np.ndarray) -> None:
         path = self._cache_path(key, voice)

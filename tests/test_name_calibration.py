@@ -235,7 +235,8 @@ def test_what_was_learned_wakes_her_in_front_of_a_command_and_only_there(world):
     assert ran == [("open", "tg")]
     assistant.on_final("для расскажи про чёрную дыру")  # a weak spelling is never enough for a chat
     assistant.on_final("для")
-    assert ran == [("open", "tg")] and speaker.said == ["Открываю Telegram."]
+    # one thing said, about the one command that ran; V's own wording, with the fact (what she opens) intact
+    assert ran == [("open", "tg")] and len(speaker.said) == 1 and "Telegram" in speaker.said[0]
 
 
 def test_a_spelling_of_two_words_works_too(world):

@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import nori.ui.avatar as module  # noqa: E402
 from nori.assistant import Assistant, State  # noqa: E402
-from nori.characters import ROSTER  # noqa: E402
+from nori.characters import BY_ID, ROSTER  # noqa: E402
 from nori.commands.engine import Call, Engine  # noqa: E402
 from nori.config import Settings  # noqa: E402
 from nori.eggs import EGGS, KEYS, egg_line  # noqa: E402
@@ -282,8 +282,10 @@ def test_the_new_drone_says_who_she_is_when_she_takes_over(world):
     assistant, speaker, _ui, clock_, _e = world
     assistant.on_character = lambda _id: None
     assistant.on_final("нори переключись на ви")
-    assert speaker.said[-1].endswith(EGGS["v"]["arrive"][0])
-    assistant.settings.ui.easter_eggs = False
+    v_lines = {*BY_ID["v"].lines["avatar_switch"]}  # her library (nori/voicelines/v.py); Nori has no special line for her
+    assert speaker.said[-1] in v_lines
+    assistant.settings.ui.easter_eggs = False  # the switch line is her personality, not an easter egg: it stays
     clock_.now += 20
     assistant.on_final("ви переключись на джей")
+    assert speaker.said[-1] in {*BY_ID["j"].lines["avatar_switch"], *BY_ID["j"].lines["avatar_switch@v"]}
     assert not speaker.said[-1].endswith(EGGS["j"]["arrive"][0])

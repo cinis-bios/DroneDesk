@@ -167,6 +167,10 @@ def test_phrases(engine, phrase, tool, params):
 ])
 def test_plans(engine, phrase, start, title, repeat):
     outcome = engine.match(phrase)
+    if repeat:  # a repeating reminder is a reminder now (productivity/reminders.py), not a meeting
+        assert isinstance(outcome, Call) and outcome.tool == "reminder.add", outcome
+        assert outcome.params == {"due": int(start), "text": title, "repeat": repeat}
+        return
     assert isinstance(outcome, Call) and outcome.tool == "schedule.add", outcome
     assert outcome.params["start"] == start and outcome.params["title"] == title
     assert outcome.params.get("repeat") == repeat

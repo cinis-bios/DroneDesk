@@ -130,6 +130,22 @@ class CalendarConfig:
 
 
 @dataclass
+class ProductivityConfig:
+    """The productivity layer (nori/productivity): reminders, files, documents, memory, connectors."""
+    timezone: str = ""  # an IANA name ("Asia/Tashkent"); "" = the Windows time zone, shown in the Connections panel
+    missed: str = "announce"  # reminders that fell due while DroneDesk was off: "announce" | "summary" | "silent"
+    quiet_reminders: bool = False  # a reminder shows its card and the bubble but is not said aloud
+    reminder_card: bool = True  # the small card next to the character with Готово / Отложить / Закрыть
+    grants: list = field(default_factory=list)  # SENSITIVE tool ids that run without asking ("files.move")
+    folders: list = field(default_factory=list)  # extra approved folders for file search and changes
+    disabled: list = field(default_factory=list)  # connectors switched off by the user ("google.drive")
+    google_client_file: str = ""  # the OAuth client JSON from Google Cloud Console (docs/GOOGLE_SETUP.md)
+    search_provider: str = "browser"  # "browser" | "duckduckgo" | "searxng"
+    searxng_url: str = ""
+    output_dir: str = ""  # where new documents go; "" = Documents\DroneDesk
+
+
+@dataclass
 class AiConfig:
     enabled: bool = True
     backend: str = "ollama"
@@ -151,6 +167,8 @@ class UiConfig:
     show_bubble: bool = True
     character: str = ""  # which drone (characters.py); "" = derived from `avatar` (settings from before the roster)
     easter_eggs: bool = True  # small surprises in her own manner (nori/eggs.py)
+    idle_remarks: bool = True  # now and then (15-30 min, in a quiet stretch) one line of her own in the bubble
+    idle_voice: bool = False  # ...and said aloud, not only shown (off: a remark nobody asked for should not talk over anything)
     intro_seen: bool = False  # the startup intro and drone selection run once; the tray reopens them
 
 
@@ -163,6 +181,7 @@ class Settings:
     ui: UiConfig = field(default_factory=UiConfig)
     power: PowerConfig = field(default_factory=PowerConfig)
     calendar: CalendarConfig = field(default_factory=CalendarConfig)
+    productivity: ProductivityConfig = field(default_factory=ProductivityConfig)
     memory_enabled: bool = True
     start_with_windows: bool = False
     version: int = 1
@@ -216,6 +235,7 @@ class Settings:
             ui=section(UiConfig, "ui"),
             power=section(PowerConfig, "power"),
             calendar=section(CalendarConfig, "calendar"),
+            productivity=section(ProductivityConfig, "productivity"),
             **top,
         )
         repair_paths(settings)

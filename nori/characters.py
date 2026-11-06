@@ -5,10 +5,11 @@ wait), and the way the local language model talks in conversation. What it may n
 its arguments, confirmations, or the facts in a tool's result. A command's own message ("Открываю Telegram.") is
 spoken as it is; a character line is only added where there was none or replaces a generic one.
 
-Sources: the Murder Drones Fandom wiki could not be read by this tool (its bot check blocks it), so the summaries
-come from the series as remembered and from search results quoting the wiki and fan wikis; points marked
-UNCERTAIN in `notes` were not checked against the wiki page. Every line below is original, written in the
-character's manner, not quoted from the show.
+Sources: since 2026-11-06 Uzi, N, V, J and Cyn are built from five structured character documents the user supplied
+(personality, biography, relationships, quotes incl. the Russian dub): their profiles, with the evidence for each trait,
+are in nori/profiles.py, and their full line libraries in nori/voicelines/. The short `lines` and `traits` below are the
+older summary, kept as the fallback (Nori has nothing else yet). Every line is original, written in the character's
+manner, not quoted from the show.
 
 Avatars: the mini PNGtubers by MegBanned (instagram.com/megbanned), used with her permission on the condition that
 she is credited. Voice: one voice for all of them for now (the current Piper + RVC "Uzi" voice); the RVC models for
@@ -78,7 +79,13 @@ class Character:
         return (rng or random).choice(options) if options else fallback
 
     def persona(self) -> str:
-        """Added to the language model's instructions: who she is and how she talks. Rules stay the model's own."""
+        """Added to the language model's instructions: who she is and how she talks. Rules stay the model's own. A drone
+        with a researched profile (nori/profiles.py) gets that; the others the short summary below."""
+        from .profiles import profile
+
+        researched = profile(self.id)
+        if researched is not None:
+            return researched.prompt(self.name)
         return (f"Ты — {self.name} из сериала Murder Drones, живёшь на столе у пользователя и помогаешь ему. Говори от её лица, "
                 f"на вопрос «кто ты» отвечай «я {self.name}». Характер: {', '.join(self.traits)}. "
                 f"Как говоришь: {self.style} Юмор: {self.humor} "
@@ -264,6 +271,17 @@ ROSTER: tuple[Character, ...] = (
     ),
 )
 
+def _with_library(roster: tuple[Character, ...]) -> tuple[Character, ...]:
+    """Each drone's lines: her own library (nori/voicelines/<id>.py) over the short set above, which stays as the
+    fallback for a drone without a library (Nori) and for any moment a library does not cover."""
+    import dataclasses
+
+    from .reactions import library_for
+
+    return tuple(dataclasses.replace(c, lines=library_for(c.id, c.lines)) for c in roster)
+
+
+ROSTER = _with_library(ROSTER)
 BY_ID = {c.id: c for c in ROSTER}
 DEFAULT = "nori"  # before a drone is chosen she answers to "Нори", as she always did (no avatar change)
 

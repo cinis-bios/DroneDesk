@@ -36,4 +36,12 @@ class Compound:
     calls: list[Call]
 
 
-Outcome = Call | Ask | Reply | NoMatch | Compound
+@dataclass
+class Plan:
+    """Steps whose results feed each other ("найди документ, перескажи его и сохрани выводы"): run by
+    productivity/plan.Executor, which bounds their number and stops at the first failure."""
+    steps: list  # productivity.plan.Step
+    intent: str = ""
+
+
+Outcome = Call | Ask | Reply | NoMatch | Compound | Plan

@@ -34,7 +34,7 @@ def engine():
     ("От меня таймер.", "timer.cancel"),
     ("Отмене выключения.", "system.power_cancel"),
     ("отменя выключения.", "system.power_cancel"),
-    ("Напомнив шесть вечера про тренировку.", "timer.set"),
+    ("Напомнив шесть вечера про тренировку.", "reminder.add"),  # every reminder is in the reminder book now
     ("Сколько ставишь?", "timer.status"),
     ("колько заряда.", "system.battery"),
     ("Стоек заряда.", "system.battery"),

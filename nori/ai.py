@@ -120,16 +120,23 @@ def build_context(now: float, knowledge=None, timers=None, schedule=None, last_s
         moment = dt.datetime.fromtimestamp(coming[0])
         parts.append(f"Следующая встреча: {coming[1].title} в {moment.hour}:{moment.minute:02d}.")
     if last_said:
-        parts.append(f"Ты только что сказала: {last_said[:120]}")
+        parts.append(f"Твоя последняя реплика: {last_said[:120]}")  # no gender: N is a he
     return " ".join(parts)
 
 
 class LocalAI:
+    # Set by the assistant before each ask (productivity/routing.py): the tools of this request's category, and the
+    # few saved memories that share words with it. Empty: the usual short list and no memory line.
+    extra_tools: dict = {}
+    memory_note: str = ""
+
     def __init__(self, config: AiConfig, history_path: Path | None = None) -> None:
         self.config = config
         self.history_path = history_path if config.remember_chat else None
         self.history: list[dict] = self._load_history()  # the last exchanges: chat.json, never what the room said
-        self.persona = ""  # the chosen drone's character (characters.py), appended to the instructions
+        self.persona = ""  # the chosen drone's character (profiles.py via characters.py), put first in the instructions
+        self.character_id = ""  # who is talking: the history sent to the model is hers only (no other drone's manner leaks in)
+        self.mood_note = ""  # one line about her mood right now (reactions.py), sent with the question, not in the instructions
         self.context: Callable[[], str] = lambda: ""  # what is true right now (build_context), set by the application
         self.status = "unknown"  # "ready" | "not_installed" | "unavailable" | "loading" | "error"
 
@@ -140,13 +147,15 @@ class LocalAI:
             return []
         try:
             raw = json.loads(self.history_path.read_text(encoding="utf-8"))
-            return [{"role": str(m["role"]), "content": str(m["content"])} for m in raw][-MAX_HISTORY:]
+            return [{"role": str(m["role"]), "content": str(m["content"]), "who": str(m.get("who", ""))}
+                    for m in raw][-MAX_HISTORY:]
         except (OSError, ValueError, KeyError, TypeError):
             log.warning("chat history unreadable; starting without it")
             return []
 
     def _remember(self, question: str, answer: str) -> None:
-        self.history += [{"role": "user", "content": question}, {"role": "assistant", "content": answer}]
+        who = self.character_id
+        self.history += [{"role": "user", "content": question, "who": who}, {"role": "assistant", "content": answer, "who": who}]
         del self.history[:-MAX_HISTORY]
         if self.history_path is None:
             return
@@ -156,6 +165,12 @@ class LocalAI:
             os.replace(tmp, self.history_path)
         except OSError:
             log.exception("chat history could not be saved")
+
+    def history_for_prompt(self) -> list[dict]:
+        """The last exchanges of the drone who is talking now, as the model wants them (role and content only). Another
+        drone's answers are left out: a small model copies the manner of what it sees, so they would leak her style."""
+        own = [m for m in self.history if m.get("who", "") == self.character_id]
+        return [{"role": m["role"], "content": m["content"]} for m in own[-PROMPT_HISTORY:]]
 
     def forget_chat(self) -> None:
         self.history = []
@@ -223,9 +238,13 @@ class LocalAI:
         """Stream a reply. Returns a Proposal (validated by the caller), the full spoken
         text, or None if cancelled/failed. on_sentence receives each finished sentence."""
         system = (self.persona + "\n" if self.persona else "") + SYSTEM_PROMPT  # who she is comes first: a small model weighs it more
-        context = self.context()
+        extra = dict(self.extra_tools or {})
+        if extra:
+            system += "Ещё действия для этой просьбы:\n" + "\n".join(f"- {name}: {desc}" for name, desc in extra.items()) + "\n"
+        allowed = set(AI_TOOLS) | set(extra)
+        context = " ".join(part for part in (self.context(), self.mood_note, self.memory_note) if part)
         question = f"[{context}]\n{text}" if context else text
-        messages = [{"role": "system", "content": system}, *self.history[-PROMPT_HISTORY:], {"role": "user", "content": question}]
+        messages = [{"role": "system", "content": system}, *self.history_for_prompt(), {"role": "user", "content": question}]
         body = json.dumps({
             "model": self.config.model,
             "messages": messages,
@@ -276,7 +295,7 @@ class LocalAI:
             leaked = self._leaked(full)
             return leaked
         if mode == "json":
-            proposal = _parse_proposal(full)
+            proposal = _parse_proposal(full, allowed)
             if proposal is None:
                 log.info("model produced unusable JSON (%d chars)", len(full))
                 return CLARIFY
@@ -291,7 +310,7 @@ class LocalAI:
         return full.strip()
 
 
-def _parse_proposal(text: str) -> Proposal | None:
+def _parse_proposal(text: str, allowed: set | None = None) -> Proposal | None:
     match = re.search(r"\{.*\}", text, flags=re.S)
     if not match:
         return None
@@ -300,6 +319,6 @@ def _parse_proposal(text: str) -> Proposal | None:
     except json.JSONDecodeError:
         return None
     tool, params = data.get("tool"), data.get("params", {})
-    if tool not in AI_TOOLS or not isinstance(params, dict):
+    if tool not in (allowed if allowed is not None else AI_TOOLS) or not isinstance(params, dict):
         return None  # the model may only propose from the short list it was shown
     return Proposal(tool, params)

@@ -92,6 +92,7 @@ class Knowledge:
             hit = [t for t in open_ if _finds(about, t["text"])] if about.strip() else open_[:1]
             for t in hit:
                 t["done"] = True
+                t["finished"] = self.clock()  # for the end-of-day summary
             if hit:
                 self._save()
             return [t["text"] for t in hit]
@@ -147,7 +148,8 @@ class Knowledge:
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
             self.facts = [str(f) for f in raw.get("facts", [])]
-            self.tasks = [{"text": str(t["text"]), "done": bool(t.get("done")), "created": float(t.get("created", 0))}
+            self.tasks = [{"text": str(t["text"]), "done": bool(t.get("done")), "created": float(t.get("created", 0)),
+                           **({"finished": float(t["finished"])} if t.get("finished") else {})}
                           for t in raw.get("tasks", [])]
             self.notes = [{"text": str(n["text"]), "created": float(n.get("created", 0))} for n in raw.get("notes", [])]
         except (OSError, ValueError, KeyError, TypeError, AttributeError):

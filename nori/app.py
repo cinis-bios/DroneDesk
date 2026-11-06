@@ -43,6 +43,8 @@ from .ui.avatar import Avatar
 from .ui.icons import app_icon
 from .ui.bubble import Bubble
 from .ui.dialogs import SettingsDialog, AliasDialog
+from .ui.productivity_panels import ConnectionsPanel, MemoryPanel, ReminderCard, RemindersPanel
+from .productivity import setup as productivity_setup
 from .ui.hotkey import Hotkey, hotkey_label
 from .power import PowerSaver, read_power
 from .knowledge import Knowledge
@@ -71,6 +73,7 @@ class Bridge(QObject):
     character = Signal(str)  # the assistant switched the drone by voice ("переключись на Ви")
     event = Signal(str)  # the character should react: timer | alarm | charge
     quiet = Signal(bool)  # quiet mode was switched by voice ("тихий режим")
+    reminder = Signal(int, str, str)  # a reminder was said: id, words, related file -> the reminder card
 
 
 class _UiAdapter:
@@ -169,12 +172,24 @@ class NoriApp:
         self.timers = TimerBook(data / "timers.json")  # timers and reminders survive a restart
         self.knowledge = Knowledge(data / "knowledge.json")  # facts, tasks and notes the user told her to keep
         self.schedule = Schedule(data / "schedule.json")  # meetings and repeating reminders
+        # The productivity layer (nori/productivity): reminders with history, files, documents, memory, connectors, Google.
+        self.productivity = productivity_setup.build(self.settings, data, save_settings=self.settings.save,
+                                                     llm_check=lambda: self.ai.check())
+        productivity_setup.google_suite(self.productivity, self.settings)  # its tools say "не подключён" until signed in
+        try:
+            self.productivity.reminders.import_legacy(self.timers, self.schedule)  # once: one list for every reminder
+        except Exception:  # noqa: BLE001 - the old files stay as they were
+            log.exception("importing the old reminders failed")
         self.registry = build_registry(self.aliases, self.screenshot_dir, self.settings.memory_enabled, timers=self.timers,
                                        knowledge=self.knowledge, schedule=self.schedule,
-                                       remind_minutes=self.settings.calendar.remind_minutes)
+                                       remind_minutes=self.settings.calendar.remind_minutes,
+                                       productivity=self.productivity, settings=self.settings)
+        self.registry.log_sink = self.productivity.store.log_tool  # which tool ran, how long, ok or not; never the values
         from .tools import yandex_music
         # "включи <песню>" plays in the Yandex Music app when it is installed, otherwise on YouTube.
         self.engine = Engine(self.catalog, music="yandex" if yandex_music.installed() else "youtube")
+        self.engine.projects = self.productivity.memory  # "открой проект AeroCash" resolves saved projects
+        self.engine.connected = lambda name: not self.productivity.connectors.reason(name)
         self.ai = LocalAI(self.settings.ai, data / "chat.json")
 
         # ---------------------------------------------------------- body
@@ -238,6 +253,12 @@ class NoriApp:
         b.character.connect(self._apply_drone)
         b.quiet.connect(self._apply_quiet)
         b.event.connect(self.avatar.react)
+        self.reminder_card = ReminderCard()
+        self.reminder_card.acted.connect(self._on_reminder_card)
+        b.reminder.connect(self._show_reminder_card)
+        self.assistant.on_reminder = lambda due: self.bridge.reminder.emit(due.reminder.id, due.words, due.reminder.related) \
+            if self.settings.productivity.reminder_card else None
+        self._panels: dict = {}
         self.avatar.annoyed.connect(self.assistant.annoyed)
         self.assistant.on_character = self._character_requested
         self.ai.context = lambda: build_context(time.time(), self.knowledge, self.timers, self.schedule, self.assistant.last_said)
@@ -311,6 +332,10 @@ class NoriApp:
         if self.settings.ai.enabled:
             status = self.ai.check()
             log.info("local AI: %s", status)
+        try:
+            self.productivity.connectors.refresh()  # the local model's state; Google is judged from the stored sign-in
+        except Exception:  # noqa: BLE001
+            log.exception("connector check failed")
 
     def _greeting(self) -> str:
         """Her greeting; on a few days of the year (New Year, 1 April) a special one."""
@@ -319,7 +344,8 @@ class NoriApp:
         from .eggs import date_line
 
         special = date_line(self.assistant.character.id, datetime.date.today()) if self.settings.ui.easter_eggs else ""
-        return special or self.assistant.character.line("greeting", "Привет!")
+        return (special or self.assistant.reactions.pick("startup")
+                or self.assistant.character.line("greeting", "Привет!"))  # a drone without a library (Nori)
 
     def _on_stt_ready(self) -> None:
         self.assistant.start()
@@ -454,6 +480,9 @@ class NoriApp:
         menu.addSeparator()
         menu.addAction("Настройки…", self._open_settings)
         menu.addAction("Мои названия…", lambda: AliasDialog(self.aliases).exec())
+        menu.addAction("Напоминания и задачи…", self._open_reminders)
+        menu.addAction("Память…", self._open_memory)
+        menu.addAction("Подключения…", self._open_connections)
         menu.addAction("Что она умеет…", self._show_help)
         extra = menu.addMenu("Дополнительно")
         voice_menu = extra.addMenu("Голос")
@@ -587,7 +616,7 @@ class NoriApp:
 
         character = self._apply_drone(character_id)
         self._end_intro()
-        self._on_bubble(character.line("greeting", "Привет!"), "status")
+        self._on_bubble(self.assistant.reactions.switch_line() or character.line("greeting", "Привет!"), "status")
 
     def _apply_drone(self, character_id: str, load_avatar: bool = True):
         """One place for a change of drone (intro, menu, voice): her avatar and motion, the name she answers to,
@@ -809,6 +838,74 @@ class NoriApp:
 
     # ------------------------------------------------------------- quit
 
+    # -------------------------------------------------------- productivity
+
+    def _show_reminder_card(self, reminder_id: int, words: str, related: str) -> None:
+        self.reminder_card.push(reminder_id, words, related, self.avatar.frameGeometry())
+
+    def _on_reminder_card(self, action: str, reminder_id: int) -> None:
+        book = self.productivity.reminders
+        reminder = book.get(reminder_id)
+        if reminder is None:
+            return
+        try:
+            if action == "done":
+                book.complete(reminder)
+            elif action == "snooze":
+                book.snooze(reminder, 10)
+                self._on_bubble(f"Отложила: {reminder.text}, через 10 минут.", "status")
+            elif action == "dismiss":
+                book.dismiss(reminder)
+            elif action == "open" and reminder.related:
+                self.productivity.files.open(reminder.related)
+        except Exception as error:  # noqa: BLE001 - a card button never takes the program down
+            log.exception("reminder card action failed")
+            self._on_bubble(f"Не получилось: {type(error).__name__}", "error")
+
+    def _open_panel(self, key: str, make) -> None:
+        panel = self._panels.get(key)
+        if panel is None or not panel.isVisible():
+            panel = make()
+            self._panels[key] = panel
+            panel.setWindowIcon(self._icon())
+        panel.show()
+        panel.raise_()
+        panel.activateWindow()
+
+    def _open_reminders(self) -> None:
+        self._open_panel("reminders", lambda: RemindersPanel(self.productivity.reminders, self.knowledge))
+
+    def _open_memory(self) -> None:
+        services = self.registry.services
+        self._open_panel("memory", lambda: MemoryPanel(self.productivity.memory, self.knowledge, self.settings,
+                                                       self.settings.save, services.output_dir))
+
+    def _open_connections(self) -> None:
+        zone = self.settings.productivity.timezone or f"как в Windows ({time.strftime('%Z')})"
+
+        def make():
+            panel = ConnectionsPanel(self.productivity.connectors, self.productivity.auth, self.settings, self.settings.save, zone)
+            panel.google_connect.connect(lambda: self._google_account(True, panel))
+            panel.google_disconnect.connect(lambda: self._google_account(False, panel))
+            return panel
+
+        self._open_panel("connections", make)
+
+    def _google_account(self, connect: bool, panel) -> None:
+        """Sign in or out on a worker thread (a browser round trip); the answer comes back as a bubble."""
+        def work() -> None:
+            try:
+                text = (productivity_setup.connect_google if connect else productivity_setup.disconnect_google)(self.productivity)
+            except Exception as error:  # noqa: BLE001
+                log.exception("google account change failed")
+                text = f"Не получилось: {type(error).__name__}"
+            self.bridge.bubble.emit(text, "status")
+
+        if connect:
+            self._on_bubble("Открываю страницу входа Google в браузере…", "status")
+        threading.Thread(target=work, name="google-account", daemon=True).start()
+        QTimer.singleShot(1500, panel.refresh)
+
     def quit(self) -> None:
         log.info("shutting down")
         self.power_timer.stop()
@@ -818,6 +915,11 @@ class NoriApp:
             self.listener.shutdown()
         self.speaker.close()
         self.hotkey.stop()
+        self.reminder_card.hide()
+        try:
+            self.productivity.store.close()
+        except Exception:  # noqa: BLE001
+            log.exception("closing productivity.db failed")
         self.tray.hide()
         self.app.quit()
 

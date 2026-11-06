@@ -6,7 +6,7 @@ import random
 
 import pytest
 
-from nori.commands.engine import Ask, Call, Compound, Engine, NoMatch, Reply
+from nori.commands.engine import Ask, Call, Compound, Engine, NoMatch, Plan, Reply
 from nori.commands.normalize import normalize
 from nori.commands.repair import repair
 from nori.commands.when import parse_when
@@ -45,12 +45,12 @@ def test_no_phrase_crashes_the_engine(seed):
     rng = random.Random(seed + 100)
     for phrase in phrases(seed, 1500):
         outcome = engine.match(phrase)
-        assert isinstance(outcome, (Call, Ask, Reply, NoMatch, Compound)), phrase
+        assert isinstance(outcome, (Call, Ask, Reply, NoMatch, Compound, Plan)), phrase
         if isinstance(outcome, Call):
             assert isinstance(outcome.params, dict), phrase
         if isinstance(outcome, Ask) and outcome.resume is not None:
             answer = outcome.resume(" ".join(rng.choice(WORDS) for _ in range(rng.randint(1, 4))))
-            assert isinstance(answer, (Call, Ask, Reply, NoMatch, Compound)), phrase
+            assert isinstance(answer, (Call, Ask, Reply, NoMatch, Compound, Plan)), phrase
 
 
 @pytest.mark.parametrize("seed", range(2))
