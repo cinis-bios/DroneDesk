@@ -556,6 +556,23 @@ _RAW_RULES: tuple[tuple[str, "str | Builder"], ...] = (
      lambda g: f"сколько будет {g['n']} в {'квадрате' if g['p'] == 'squared' else 'кубе'}"),
     (r"(?:what is|how much is|calculate|compute|what does) (?P<e>\d[\d.,]*(?: (?:plus|minus|times|multiplied by|divided by|over|x) "
      r"\d[\d.,]*)+)(?: make| equal| equals)?", lambda g: _calc(g["e"])),
+    # The desktop player: explicit local requests must precede the generic play/open rules.
+    (r"(?:what|which) albums (?:do i have|are there)|(?:show|list)(?: me)?(?: my| the)? albums|my albums",
+     "покажи мои альбомы"),
+    (r"play (?:my |the )?album (?P<q>.+)", lambda g: _with("включи альбом ", g["q"])),
+    (r"play (?P<q>volume .+)", lambda g: _with("включи ", g["q"])),
+    (r"play (?:my|local|downloaded) music|play music (?:from|on) (?:my |the )?(?:computer|pc)", "включи мою музыку"),
+    (r"play (?:my|local) (?:song|track) (?P<q>.+)|play (?P<q2>.+?) from (?:my music|my files|my computer)",
+     lambda g: _with("включи мою песню ", g.first("q", "q2"))),
+    (r"(?:show|open) (?:the |my )?player", "покажи плеер"),
+    (r"(?:hide|close) (?:the |my )?player", "скрой плеер"),
+    (r"(?:collapse|minimi[sz]e) (?:the |my )?player", "сверни плеер"),
+    (r"(?:show|open) (?:the |my )?playlist", "покажи плейлист"),
+    (r"(?:shuffle|shuffle on|enable shuffle|turn on shuffle)", "перемешай"),
+    (r"(?:shuffle off|disable shuffle|turn off shuffle)", "выключи перемешивание"),
+    (r"repeat (?:this|the) (?:song|track)|repeat (?:one|1)", "повтори эту песню"),
+    (r"repeat (?:all|the album)", "повторяй все"),
+    (r"(?:repeat off|disable repeat|turn off repeat)", "выключи повтор"),
     # media
     (r"(?:pause|pause it|pause (?:the )?(?:music|video|song|track|playback|movie)|stop (?:the )?(?:music|video|song|playback))",
      "поставь на паузу"),
@@ -693,13 +710,38 @@ def to_russian(text: str) -> str | None:
     t = normalize_en(text)
     if not t:
         return None
+    # Keep explicit references to the previous action; a plain search never acquires context.
+    first = re.fullmatch(r"(?:(?:and )?(?:now|then) )?(?:play|open|start|show) (?:the )?first"
+                         r"(?: (?:one|1|result|video))?", t)
+    if first:
+        return "включи первый результат"
+    prefix = re.match(r"^(?:and )?(?:now|then)\s+", t)
+    plain = t[prefix.end():] if prefix else t
+    search = re.fullmatch(r"(?:search for|search|find|look for|look up) (?P<q>.+)", plain)
+    if prefix and search and not re.search(r"\b(?:google|youtube|internet|web|files?|folders?|documents?|emails?)\b", search.group("q")):
+        return _restore_case("теперь найди " + search.group("q"), text)
+    there = re.fullmatch(r"(?P<v>search for|search|find|look for|play|open|show) "
+                         r"(?:there (?P<q>.+)|(?P<q2>.+?) there)", plain)
+    if there:
+        verb = {"search for": "найди", "search": "найди", "find": "найди", "look for": "найди",
+                "play": "включи", "open": "открой", "show": "покажи"}[there.group("v")]
+        query = there.group("q") or there.group("q2")
+        return _restore_case(f"{verb} там {query}", text)
+    built = _command_ru(plain)
+    if built is None:
+        return None
+    return _restore_case(("теперь " if prefix else "") + built, text)
+
+
+def _command_ru(t: str) -> str | None:
+    """Translate one independent command; contextual markers are handled by to_russian."""
     for pattern, out in _RULES:
         m = pattern.fullmatch(t)
         if not m:
             continue
         built = out if isinstance(out, str) else out(_G(m))
         if built is not None:
-            return _restore_case(built, text)
+            return built
     return None
 
 

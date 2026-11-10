@@ -243,3 +243,43 @@ def test_external_when_local_does_not_own(player, monkeypatch):
 def test_no_player(monkeypatch):
     monkeypatch.setattr(media_tools, "PLAYER", None)
     assert not media_tools.player_view("show").ok
+
+
+# ------------------------------------------------------------------ albums and songs by voice (DroneDesk 2.0, phase 3)
+
+def _two_albums():
+    from nori.media.library import Album, Track
+
+    one = Album("Volume 1", "x/1", "AJ DiSpirito", [Track("a.mp3", "Disassembly Required"), Track("b.mp3", "Eternal Dream")])
+    two = Album("Volume 2", "x/2", "AJ DiSpirito", [Track("c.mp3", "Knife Dance"), Track("d.mp3", "Eternal Dream Reprise")])
+    return [one, two]
+
+
+def test_a_song_is_found_by_all_the_words_said_and_never_guessed():
+    from nori.media.library import find_track
+
+    albums = _two_albums()
+    album, index = find_track(albums, "knife dance")
+    assert (album.name, album.tracks[index].title) == ("Volume 2", "Knife Dance")
+    album, index = find_track(albums, "eternal dream")  # two titles hold both words: the one with nothing else in it
+    assert album.tracks[index].title == "Eternal Dream"
+    assert find_track(albums, "thunder") is None and find_track(albums, "knife fight") is None
+    assert find_track(albums, "песню") is None
+
+
+def test_the_phrases_for_albums_and_own_songs():
+    from nori.commands.engine import Call, Engine
+
+    class Nothing:
+        def resolve(self, name):
+            return None
+
+        def has_alias(self, name):
+            return False
+
+    engine = Engine(Nothing())
+    for phrase in ("какие у меня альбомы", "покажи мои альбомы", "список альбомов", "какие альбомы есть"):
+        assert engine.match(phrase) == Call("player.albums", {}, "player.albums"), phrase
+    assert engine.match("включи мою песню knife dance") == Call("player.track", {"query": "knife dance"}, "player.track")
+    assert engine.match("поставь eternal dream из моих") == Call("player.track", {"query": "eternal dream"}, "player.track")
+    assert engine.match("включи мою музыку").tool == "player.album"  # as before

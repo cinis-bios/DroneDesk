@@ -144,6 +144,22 @@ def find_album(albums: list[Album], spoken: str) -> Album | None:
     return best
 
 
+def find_track(albums: list[Album], spoken: str) -> tuple[Album, int] | None:
+    """The song the user means among their own files: every word they said is in its title (or its artist), and of
+    those the title with the fewest other words. None when nothing has all the words: a guess would play the wrong song."""
+    words = _words(spoken) - {"песню", "песня", "трек", "музыку", "включи", "поставь", "мою", "свою"}
+    if not words:
+        return None
+    best: tuple[Album, int] | None = None
+    spare = 10**6
+    for album in albums:
+        for index, track in enumerate(album.tracks):
+            title = _words(track.title)
+            if words <= title | _words(track.artist) and words & title and len(title - words) < spare:
+                best, spare = (album, index), len(title - words)
+    return best
+
+
 def _words(text: str) -> set[str]:
     return {w for w in re.findall(r"\w+", text.lower().replace("ё", "е")) if len(w) > 1 or w.isdigit()}
 

@@ -230,7 +230,7 @@ class Engine(ProductivityRules, WorkspaceRules):
         if first:
             if recent is not None and recent.place == "youtube" and recent.params.get("query"):
                 return Call("web.youtube", {"query": recent.params["query"], "play": True}, intent="web.youtube.play")
-            return None
+            return Reply("Сначала найди видео, потом попроси включить первый результат.")
         m = (re.fullmatch(rf"{self._THEN}\s+{self._FIND_OR_PLAY}\s+(?:{self._THERE}\s+)?(?P<q>.+)", t)
              or re.fullmatch(rf"{self._FIND_OR_PLAY}\s+{self._THERE}\s+(?P<q>.+)", t)
              or re.fullmatch(rf"{self._FIND_OR_PLAY}\s+(?P<q>.+?)\s+{self._THERE}", t))
@@ -634,6 +634,14 @@ class Engine(ProductivityRules, WorkspaceRules):
         m = re.fullmatch(rf"{verb}\s+(?:мой\s+|свой\s+)?альбом\s+(?P<q>.+)", t)
         if m:
             return Call("player.album", {"query": m.group("q")}, intent="player.album")
+        if re.fullmatch(r"(?:какие|что за|сколько)\s+(?:у меня\s+)?(?:есть\s+)?альбом\w*(?:\s+(?:у меня|есть))*"
+                        r"|(?:покажи|назови|перечисли)\s+(?:мои\s+|все\s+)?альбомы|список\s+альбомов", t):
+            return Call("player.albums", intent="player.albums")
+        m = (re.fullmatch(rf"{verb}\s+(?:мою|свою)\s+(?:песн\w+|трек)\s+(?P<q>.+)", t)
+             or re.fullmatch(rf"{verb}\s+(?:(?:песн\w+|трек)\s+)?(?P<q>.+?)\s+(?:из|с)\s+(?:моих|своих|моей музыки|"
+                             rf"моих файлов|компьютера|компа|плеера|моей папки)", t))
+        if m and not re.fullmatch(r"музык\w*", m.group("q")):
+            return Call("player.track", {"query": m.group("q")}, intent="player.track")
         if re.fullmatch(rf"{verb}\s+(?:мою|свою|локальн\w+|скачанн\w+)\s+музык\w*"
                         rf"|{verb}\s+музык\w*\s+(?:с|из)\s+(?:компьютера|компа|папки|плеера|ноутбука)"
                         rf"|{verb}\s+(?:мои|свои)\s+(?:песни|треки|файлы)", t):

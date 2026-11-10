@@ -264,6 +264,47 @@ def play_album(query: str = "") -> Result:
     return Result.done(f"Включаю {album.label}.")
 
 
+def list_albums() -> Result:
+    """"Какие у меня альбомы?": how many, and the first few by name (a voice answer is short)."""
+    p, err = _player()
+    if err:
+        return err
+    w = p.window
+    ready = getattr(w, "library_ready", None)
+    if ready is not None and not ready.wait(20):
+        return Result.fail("Ещё читаю папки с музыкой. Скажи ещё раз через минуту.")
+    names = p.hub.call(lambda: [a.label for a in w.albums])
+    if not names:
+        return Result.fail("В папках с музыкой ничего нет. Выбери папку в меню плеера.")
+    shown = "; ".join(names[:5])
+    more = f" И ещё {len(names) - 5}." if len(names) > 5 else ""
+    return Result.done(f"Альбомов: {len(names)}. {shown}.{more}", detail="\n".join(names), data={"albums": names})
+
+
+def play_track(query: str) -> Result:
+    """A song of the user's own by its title: the album it is in becomes the queue, starting at that song."""
+    from ..media.library import find_track
+
+    p, err = _player()
+    if err:
+        return err
+    w = p.window
+    ready = getattr(w, "library_ready", None)
+    if ready is not None and not ready.wait(20):
+        return Result.fail("Ещё читаю папки с музыкой. Скажи ещё раз через минуту.")
+    found = p.hub.call(lambda: find_track(w.albums, query))
+    if found is None:
+        return Result.fail(f"Не нашла песню «{query}» в твоих папках.")
+    album, index = found
+
+    def go():
+        w.play_album(album, index)
+        w.show_player()
+
+    p.hub.call(go)
+    return Result.done(f"Включаю «{album.tracks[index].title}».")
+
+
 VIEW_LINES = {"hidden": "Скрыла плеер. Музыка играет дальше.", "collapsed": "Свернула плеер.", "expanded": "Вот плейлист.",
               "video": "Показываю видео.", "mini": "Готово.", "show": "Вот плеер."}
 
@@ -339,6 +380,9 @@ def register(registry: Registry) -> None:
     registry.register(Tool("player.album", "Включить свою музыку с компьютера: альбом, волюм или папку по названию",
                            play_album, {"query": Param(str, required=False, max_length=120,
                                                        description="«volume 1», название альбома; пусто = всё")}))
+    registry.register(Tool("player.albums", "Сказать, какие альбомы есть в папках с музыкой", list_albums, returns="albums"))
+    registry.register(Tool("player.track", "Включить свою песню с компьютера по названию", play_track,
+                           {"query": Param(str, max_length=120, description="название песни")}))
     registry.register(Tool("player.view", "Показать, скрыть, свернуть плеер; показать плейлист или видео", player_view,
                            {"mode": Param(str, choices=("show", "hidden", "collapsed", "mini", "expanded", "video"))}))
     registry.register(Tool("player.source", "Что показывает и включает плеер: свои файлы, Яндекс Музыка, Spotify, браузер",

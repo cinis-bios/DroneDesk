@@ -117,6 +117,42 @@ def test_in_the_music_app_now_play_means_there(engine):
     assert engine.match("теперь включи believer") == Call("music.play", {"query": "believer"}, "music.play")
 
 
+@pytest.mark.parametrize("phrase,params", [
+    ("now search for Imagine Dragons", {"query": "imagine dragons"}),
+    ("then find Imagine Dragons", {"query": "imagine dragons"}),
+    ("find Imagine Dragons there", {"query": "imagine dragons"}),
+    ("search there Imagine Dragons", {"query": "imagine dragons"}),
+    ("now play Believer", {"query": "believer", "play": True}),
+    ("play the first result", {"query": "imagine dragons", "play": True}),
+    ("now open the first video", {"query": "imagine dragons", "play": True}),
+    ("play the first one", {"query": "imagine dragons", "play": True}),
+])
+def test_english_follow_ups_use_the_same_local_context(engine, phrase, params):
+    from nori import i18n
+
+    i18n.set_language("en")
+    engine.context.note("web.youtube", {"query": "imagine dragons"}, True)
+    result = engine.match(phrase)
+    assert isinstance(result, Call)
+    assert (result.tool, result.params) == ("web.youtube", params)
+
+
+def test_english_context_does_not_capture_independent_commands(engine):
+    from nori import i18n
+
+    i18n.set_language("en")
+    on_youtube(engine)
+    assert engine.match("search for recipes").tool == "web.search"
+    assert engine.match("now play my music").tool == "player.album"
+    assert engine.match("now search google for recipes").tool == "web.search"
+    engine.clock_.now += TTL_S + 1
+    assert engine.match("now search for recipes").tool == "web.search"
+    engine.context.clear()
+    from nori.commands.engine import Reply
+
+    assert isinstance(engine.match("play the first result"), Reply)
+
+
 # ------------------------------------------------------------------ the whole way through the assistant
 
 class Ui:
