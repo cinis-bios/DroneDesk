@@ -557,6 +557,11 @@ _RAW_RULES: tuple[tuple[str, "str | Builder"], ...] = (
     (r"(?:what is|how much is|calculate|compute|what does) (?P<e>\d[\d.,]*(?: (?:plus|minus|times|multiplied by|divided by|over|x) "
      r"\d[\d.,]*)+)(?: make| equal| equals)?", lambda g: _calc(g["e"])),
     # The desktop player: explicit local requests must precede the generic play/open rules.
+    (r"play (?:my |the )?playlist (?P<q>.+)", lambda g: _with("включи плейлист ", g["q"])),
+    (r"save (?:the |my )?(?:current )?queue as (?:a )?playlist (?P<q>.+)|save (?:a |the )?playlist (?P<q2>.+)",
+     lambda g: _with("сохрани плейлист ", g.first("q", "q2"))),
+    (r"(?:what|which) playlists (?:do i have|are there)|(?:show|list)(?: me)?(?: my| the)? playlists|my playlists",
+     "покажи мои плейлисты"),
     (r"(?:what|which) albums (?:do i have|are there)|(?:show|list)(?: me)?(?: my| the)? albums|my albums",
      "покажи мои альбомы"),
     (r"play (?:my |the )?album (?P<q>.+)", lambda g: _with("включи альбом ", g["q"])),

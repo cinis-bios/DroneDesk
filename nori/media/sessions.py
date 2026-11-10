@@ -37,6 +37,9 @@ class SessionInfo:
     position: float = 0.0
     duration: float = 0.0
     thumbnail: bytes = b""
+    can_seek: bool = False
+    can_shuffle: bool = False
+    shuffle: bool = False
 
     @property
     def source(self) -> str:
@@ -77,6 +80,7 @@ def choose(sessions: list[SessionInfo], explicit: str = "", last: str = "", curr
         chosen = [s for s in sessions if matches(s, explicit)]
         if chosen:
             return next((s for s in chosen if s.status == PLAYING), chosen[0])
+        return None  # never send a command to another app when the chosen source is absent
     playing = [s for s in sessions if s.status == PLAYING]
     if playing:
         return next((s for s in playing if last and s.app_id == last), playing[0])
@@ -142,11 +146,19 @@ async def _snapshot(with_thumbnails: bool) -> tuple[list[SessionInfo], str]:
                     pass
         except Exception:  # noqa: BLE001
             pass
+        playback = None
         try:
-            info.status = _STATUS.get(int(s.get_playback_info().playback_status), OTHER)
+            playback = s.get_playback_info()
+            info.status = _STATUS.get(int(playback.playback_status), OTHER)
             tl = s.get_timeline_properties()
             info.position, info.duration = tl.position.total_seconds(), tl.end_time.total_seconds()
         except Exception:  # noqa: BLE001
+            pass
+        try:
+            info.can_seek = bool(playback.controls.is_playback_position_enabled)
+            info.can_shuffle = bool(playback.controls.is_shuffle_enabled)
+            info.shuffle = bool(playback.is_shuffle_active)
+        except Exception:  # noqa: BLE001 - capability metadata is optional
             pass
         out.append(info)
     return out, (current.source_app_user_model_id if current else "")
@@ -173,6 +185,8 @@ def control(app_id: str, action: str, seek_to: float | None = None) -> bool | No
         if session is None:
             return None
         if seek_to is not None:
+            if not session.get_playback_info().controls.is_playback_position_enabled:
+                return False
             return await session.try_change_playback_position_async(int(max(0.0, seek_to) * 10_000_000))
         return await {
             "play": session.try_play_async, "pause": session.try_pause_async,
@@ -184,6 +198,24 @@ def control(app_id: str, action: str, seek_to: float | None = None) -> bool | No
         return _run(go())
     except Exception as error:  # noqa: BLE001
         log.info("media control %s on %s failed: %s", action, app_id, error)
+        return False
+
+
+def set_shuffle(app_id: str, on: bool) -> bool | None:
+    """Change only the selected session, and only if it advertises shuffle support."""
+    async def go():
+        manager = await _manager()
+        session = next((s for s in manager.get_sessions() if s.source_app_user_model_id == app_id), None)
+        if session is None:
+            return None
+        if not session.get_playback_info().controls.is_shuffle_enabled:
+            return False
+        return await session.try_change_shuffle_active_async(on)
+
+    try:
+        return _run(go())
+    except Exception as error:  # noqa: BLE001
+        log.info("external shuffle failed: %s", type(error).__name__)
         return False
 
 

@@ -27,6 +27,11 @@ PLAYER = None
 LAST_APP = {"id": ""}  # the session the user last controlled by voice
 
 
+def _selected_source() -> str:
+    source = PLAYER.window.cfg.source if PLAYER is not None else "auto"
+    return "" if source == "auto" else source
+
+
 def _run(coro):
     """winrt calls are async; run each on a private loop in a short-lived thread so a
     caller already inside an event loop (Qt, asyncio) is never blocked or re-entered."""
@@ -58,6 +63,8 @@ def _local():
 
 
 async def _session():
+    if _selected_source() == "local":
+        return None
     from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
 
     from ..media.sessions import PAUSED, PLAYING, SessionInfo, choose
@@ -119,7 +126,7 @@ def play() -> Result:
 
     ok = _run(go())
     if ok is None:
-        if PLAYER is not None and PLAYER.hub.call(PLAYER.window.play_library):
+        if PLAYER is not None and _selected_source() in ("", "local") and PLAYER.hub.call(PLAYER.window.play_library):
             return Result.done("Включаю твою музыку.")
         return Result.fail("Сейчас ничего не играет. Скажи, что включить, например: включи imagine dragons.",
                            "нет активного плеера")
@@ -138,6 +145,8 @@ def next_track() -> Result:
 
     ok = _run(go())
     if ok is None:
+        if _selected_source():
+            return Result.fail("Выбранный источник сейчас недоступен.")
         winapi.press(["media_next"])
         return Result.done("Следующий.", "no media session; sent the media key")
     return Result.done("Следующий.") if ok else Result.fail("Плеер не переключил трек.")
@@ -155,6 +164,8 @@ def previous_track() -> Result:
 
     ok = _run(go())
     if ok is None:
+        if _selected_source():
+            return Result.fail("Выбранный источник сейчас недоступен.")
         winapi.press(["media_prev"])
         return Result.done("Предыдущий.", "no media session; sent the media key")
     return Result.done("Предыдущий.") if ok else Result.fail("Плеер не переключил трек.")
@@ -309,6 +320,82 @@ VIEW_LINES = {"hidden": "Скрыла плеер. Музыка играет да
               "video": "Показываю видео.", "mini": "Готово.", "show": "Вот плеер."}
 
 
+def list_playlists() -> Result:
+    from ..media.playlists import PlaylistError, error_message
+
+    p, err = _player()
+    if err:
+        return err
+
+    def go():
+        store = p.window.playlists
+        if store.load_error:
+            return Result.fail(error_message(PlaylistError("unreadable")))
+        names = [item.name for item in store.items]
+        if not names:
+            return Result.fail("Сохранённых плейлистов пока нет. Создай плейлист в меню плеера.")
+        return Result.done(f"Плейлисты ({len(names)}): " + "; ".join(names[:5]) + ".",
+                           detail="\n".join(names), data={"playlists": names})
+
+    return p.hub.call(go)
+
+
+def play_playlist(name: str) -> Result:
+    from ..media.playlists import PlaylistError, error_message
+
+    p, err = _player()
+    if err:
+        return err
+    if not p.window.library_ready.wait(20):
+        return Result.fail("Ещё читаю папки с музыкой. Скажи ещё раз через минуту.")
+
+    def lookup():
+        w = p.window
+        if w.playlists.load_error:
+            return Result.fail(error_message(PlaylistError("unreadable")))
+        item = w.playlists.find(name)
+        if item is None:
+            return Result.fail(f"Не нашла плейлист «{name}».")
+        return item, list(w.albums)
+
+    found = p.hub.call(lookup)
+    if isinstance(found, Result):
+        return found
+    item, albums = found
+    album, missing = item.resolve(albums)  # file checks belong to the command worker, not Qt
+    if not album.tracks:
+        return Result.fail("В плейлисте нет доступных файлов.")
+    p.hub.call(lambda: (p.window.play_album(album), p.window.show_player()))
+    line = f"Включаю плейлист «{item.name}»."
+    if missing:
+        line += f" Пропущено недоступных файлов: {missing}."
+    return Result.done(line, data={"playlist_id": item.id, "tracks": len(album.tracks), "missing": missing})
+
+
+def save_playlist(name: str) -> Result:
+    from ..media.playlists import PlaylistError, error_message
+
+    p, err = _player()
+    if err:
+        return err
+
+    def go():
+        w = p.window
+        if w.album is None or not w._showing_local():
+            return Result.fail("Сначала выбери локальную музыку в плеере.")
+        return w.playlists, [w.album.tracks[i].path for i in w.queue.order]
+
+    snapshot = p.hub.call(go)
+    if isinstance(snapshot, Result):
+        return snapshot
+    store, paths = snapshot
+    try:
+        item = store.create(name, paths)  # never overwrites; the write runs on the command worker
+    except PlaylistError as error:
+        return Result.fail(error_message(error))
+    return Result.done(f"Сохранила плейлист «{item.name}».", data={"playlist_id": item.id})
+
+
 def player_view(mode: str) -> Result:
     p, err = _player()
     if err:
@@ -351,7 +438,17 @@ def player_shuffle(on: bool = True) -> Result:
     p, err = _player()
     if err:
         return err
-    p.hub.call(lambda: p.window.set_shuffle(on))
+    if _local() is not None:
+        p.hub.call(lambda: p.window.set_shuffle(on))
+    else:
+        async def go():
+            session = await _session()
+            if session is None or not session.get_playback_info().controls.is_shuffle_enabled:
+                return False
+            return await session.try_change_shuffle_active_async(on)
+
+        if not _run(go()):
+            return Result.fail("Этот плеер не даёт менять перемешивание.")
     return Result.done("Перемешала." if on else "Играю по порядку.")
 
 
@@ -359,6 +456,8 @@ def player_repeat(mode: str = "all") -> Result:
     p, err = _player()
     if err:
         return err
+    if _local() is None:
+        return Result.fail("Повтор доступен для локальной музыки в плеере.")
     p.hub.call(lambda: p.window.cycle_repeat(mode))
     return Result.done({"one": "Повторяю эту песню.", "all": "Повторяю весь альбом.", "off": "Повтор выключен."}[mode])
 
@@ -381,6 +480,11 @@ def register(registry: Registry) -> None:
                            play_album, {"query": Param(str, required=False, max_length=120,
                                                        description="«volume 1», название альбома; пусто = всё")}))
     registry.register(Tool("player.albums", "Сказать, какие альбомы есть в папках с музыкой", list_albums, returns="albums"))
+    registry.register(Tool("player.playlists", "Назвать сохранённые локальные плейлисты", list_playlists, returns="playlists"))
+    registry.register(Tool("player.playlist", "Включить сохранённый локальный плейлист по названию", play_playlist,
+                           {"name": Param(str, max_length=80)}, returns="playlist_id, tracks, missing"))
+    registry.register(Tool("player.playlist_save", "Сохранить текущую локальную очередь как новый плейлист без перезаписи",
+                           save_playlist, {"name": Param(str, max_length=80)}, returns="playlist_id"))
     registry.register(Tool("player.track", "Включить свою песню с компьютера по названию", play_track,
                            {"query": Param(str, max_length=120, description="название песни")}))
     registry.register(Tool("player.view", "Показать, скрыть, свернуть плеер; показать плейлист или видео", player_view,

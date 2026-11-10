@@ -22,12 +22,14 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QImage, QPainter
 from PySide6.QtMultimedia import QAudioBufferOutput, QAudioFormat, QAudioOutput, QMediaMetaData, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
-                               QSlider, QToolButton, QVBoxLayout, QWidget)
+                               QDialog, QMessageBox, QSlider, QToolButton, QVBoxLayout, QWidget)
 
 from ..config import MediaConfig, data_dir
+from ..i18n import T, localize
 from ..media import library, sessions
 from ..media.beat import BeatDetector
 from ..media.queue import PlayQueue
+from ..media.playlists import PlaylistError, PlaylistStore, error_message
 from ..media.theme import accent_for
 
 log = logging.getLogger("nori.player")
@@ -190,6 +192,7 @@ class MediaPlayer(QWidget):
     _dance_title = ""
     message = Signal(str)  # a short line for the bubble ("Нет файлов в папке")
     settings_changed = Signal()
+    _playlist_result = Signal(object, object)
 
     def __init__(self, config: MediaConfig, avatar: QWidget, speaking=lambda: False, save=lambda: None) -> None:
         super().__init__(None)
@@ -209,6 +212,10 @@ class MediaPlayer(QWidget):
         # -------------------------------------------------------------- state
         self.albums: list[library.Album] = []
         self.album: library.Album | None = None
+        self.playlists = PlaylistStore(data_dir() / "playlists.json")
+        self._playlist_busy = False
+        self._player_closed = False
+        self._playlist_result.connect(self._playlist_finished)
         self.queue = PlayQueue(shuffle=config.shuffle, repeat=config.repeat)
         self.track: library.Track | None = None
         self.sessions: list[sessions.SessionInfo] = []
@@ -226,6 +233,7 @@ class MediaPlayer(QWidget):
         self._resume_pos = 0
         self._auto_video = False
         self._external_thumb_key = ""
+        self._shuffle_busy = False
         self.beat = BeatDetector()
         self.library_ready = threading.Event()  # set when a scan of the folders has finished
 
@@ -352,7 +360,7 @@ class MediaPlayer(QWidget):
         buttons.addStretch(1)
         for w in (self.b_list, self.b_video, self.b_collapse):
             buttons.addWidget(w)
-        self.b_shuffle.clicked.connect(lambda: self.set_shuffle(not self.queue.shuffle))
+        self.b_shuffle.clicked.connect(self._toggle_shuffle)
         self.b_prev.clicked.connect(self.previous)
         self.b_play.clicked.connect(self.toggle)
         self.b_next.clicked.connect(self.next)
@@ -370,7 +378,7 @@ class MediaPlayer(QWidget):
         el.setContentsMargins(0, 0, 0, 0)
         el.setSpacing(6)
         head = QHBoxLayout()
-        self.b_folder = IconButton(G["folder"], "Альбомы и папки", 26)
+        self.b_folder = IconButton(G["folder"], T("Альбомы, плейлисты и папки", "Albums, playlists and folders"), 26)
         self.b_folder.clicked.connect(self._album_menu)
         self.album_label = QLabel("")
         self.album_label.setObjectName("sub")
@@ -544,6 +552,7 @@ class MediaPlayer(QWidget):
             act.triggered.connect(lambda _c=False, k=key: self.set_source(k))
         menu.addAction("Выбрать папку с музыкой…", self._pick_folder)
         menu.addAction("Обновить медиатеку", self.rescan)
+        self._fill_playlist_menu(menu.addMenu(T("Плейлисты", "Playlists")))
         menu.addSeparator()
         for label, attr, fn in (("Поверх всех окон", "always_on_top", self.set_on_top),
                                 ("Следовать за аватаркой", None, None),
@@ -571,6 +580,8 @@ class MediaPlayer(QWidget):
 
     def _album_menu(self) -> None:
         menu = QMenu(self)
+        self._fill_playlist_menu(menu.addMenu(T("Плейлисты", "Playlists")))
+        menu.addSeparator()
         if not self.albums:
             menu.addAction("Нет музыки в папках — выбрать папку…", self._pick_folder)
         for album in self.albums[:60]:
@@ -579,6 +590,130 @@ class MediaPlayer(QWidget):
         menu.addSeparator()
         menu.addAction("Добавить папку…", self._pick_folder)
         menu.popup(self.b_folder.mapToGlobal(QPoint(0, self.b_folder.height())))
+
+    def _fill_playlist_menu(self, menu: QMenu) -> None:
+        create = menu.addAction(T("Новый плейлист…", "New playlist…"), lambda: self._edit_playlist())
+        create.setEnabled(not self.playlists.load_error and self.library_ready.is_set() and not self._playlist_busy)
+        save = menu.addAction(T("Сохранить текущую очередь…", "Save current queue…"),
+                              lambda: self._edit_playlist(from_queue=True))
+        save.setEnabled(not self.playlists.load_error and self.album is not None and self._showing_local() and not self._playlist_busy)
+        if self.playlists.load_error:
+            menu.addAction(localize(error_message(PlaylistError("unreadable")))).setEnabled(False)
+            return
+        menu.addSeparator()
+        for item in self.playlists.items:
+            sub = menu.addMenu(f"{item.name} ({len(item.paths)})")
+            sub.addAction(T("Включить", "Play"), lambda _c=False, ident=item.id: self._play_saved(ident))
+            add = sub.addAction(T("Добавить текущую песню", "Add current song"),
+                                lambda _c=False, ident=item.id: self._add_current_to_playlist(ident))
+            add.setEnabled(self.track is not None and self._showing_local())
+            edit = sub.addAction(T("Изменить…", "Edit…"), lambda _c=False, ident=item.id: self._edit_playlist(ident))
+            edit.setEnabled(self.library_ready.is_set())
+            sub.addAction(T("Удалить плейлист…", "Delete playlist…"),
+                          lambda _c=False, ident=item.id: self._delete_playlist(ident))
+        if not self.playlists.items:
+            menu.addAction(T("Пока нет сохранённых плейлистов", "No saved playlists yet")).setEnabled(False)
+
+    def _edit_playlist(self, ident: str = "", from_queue: bool = False) -> None:
+        from .playlist_editor import PlaylistEditor
+
+        item = self.playlists.get(ident) if ident else None
+        if ident and item is None:
+            return
+        paths = item.paths if item else ()
+        if from_queue and self.album:
+            paths = tuple(self.album.tracks[i].path for i in self.queue.order)
+        dialog = PlaylistEditor(self, item.name if item else "", paths, self.albums)
+        try:
+            if dialog.exec() == QDialog.Accepted:
+                name, selected = dialog.name.text(), dialog.paths()
+
+                def save():
+                    return (self.playlists.update(item.id, name=name, paths=selected) if item else
+                            self.playlists.create(name, selected))
+
+                def done(saved):
+                    if self.album and self.album.folder == f"playlist:{saved.id}":
+                        self.album.name = saved.name  # current playback keeps its queue snapshot
+                        self.album_label.setText(saved.name)
+                    self.message.emit(T("Плейлист сохранён.", "Playlist saved."))
+
+                self._playlist_job(save, done)
+        finally:
+            dialog.deleteLater()
+
+    def _add_current_to_playlist(self, ident: str) -> None:
+        item = self.playlists.get(ident)
+        if not item or not self.track or not self._showing_local():
+            return
+        paths = (*item.paths, self.track.path)
+        self._playlist_job(lambda: self.playlists.update(ident, paths=paths),
+                           lambda _item: self.message.emit(T("Песня добавлена в плейлист.", "Song added to playlist.")))
+
+    def _delete_playlist(self, ident: str) -> None:
+        item = self.playlists.get(ident)
+        if item is None:
+            return
+        answer = QMessageBox.question(self, T("Удалить плейлист", "Delete playlist"),
+                                      T(f"Удалить «{item.name}»? Медиафайлы останутся на месте.",
+                                        f"Delete “{item.name}”? Your media files will be kept."),
+                                      QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if answer == QMessageBox.Yes:
+            self._playlist_job(lambda: self.playlists.delete(ident), lambda _result: None)
+
+    def _playlist_job(self, fn, done) -> None:
+        """At most one UI playlist job; disk work never holds the Qt thread or builds up a queue."""
+        if self._player_closed:
+            return
+        if self._playlist_busy:
+            self.message.emit(T("Дождись завершения работы с плейлистом.", "Wait for the playlist operation to finish."))
+            return
+        self._playlist_busy = True
+
+        def work():
+            try:
+                result = fn()
+            except Exception as error:  # noqa: BLE001 - returned to the Qt thread
+                result = error
+            try:
+                self._playlist_result.emit(done, result)
+            except RuntimeError:  # the player was destroyed while the disk operation finished
+                pass
+
+        threading.Thread(target=work, name="nori-playlist", daemon=True).start()
+
+    def _playlist_finished(self, done, result) -> None:
+        self._playlist_busy = False
+        if self._player_closed:
+            return
+        if isinstance(result, PlaylistError):
+            self.message.emit(localize(error_message(result)))
+        elif isinstance(result, Exception):
+            log.warning("playlist operation failed: %s", type(result).__name__)
+            self.message.emit(localize(error_message(PlaylistError("unknown"))))
+        else:
+            done(result)
+
+    def _play_saved(self, ident: str) -> None:
+        item = self.playlists.get(ident)
+        if item is None:
+            return
+        if not self.library_ready.is_set():
+            self.message.emit(T("Ещё читаю папки с музыкой.", "Still reading your music folders."))
+            return
+        albums = list(self.albums)
+
+        def ready(result):
+            album, missing = result
+            if not album.tracks:
+                self.message.emit(T("В плейлисте нет доступных файлов.", "No available files in this playlist."))
+                return
+            self.play_album(album)
+            self.show_player()
+            if missing:
+                self.message.emit(T(f"Пропущено недоступных файлов: {missing}.", f"Skipped unavailable files: {missing}."))
+
+        self._playlist_job(lambda: item.resolve(albums), ready)
 
     def _pick_folder(self) -> None:
         folder = QFileDialog.getExistingDirectory(self, "Папка с музыкой", str(Path.home() / "Music"))
@@ -715,8 +850,11 @@ class MediaPlayer(QWidget):
         frac = self.progress.value() / 1000
         if self._showing_local():
             self.player.setPosition(int(self.player.duration() * frac))
-        elif self.external is not None and self.external.duration > 0:
-            app, at = self.external.app_id, self.external.duration * frac
+        else:
+            ext = self._chosen_external()
+            if ext is None or not ext.can_seek or ext.duration <= 0:
+                return
+            app, at = ext.app_id, ext.duration * frac
             threading.Thread(target=lambda: sessions.control(app, "seek", at), daemon=True).start()
 
     def _on_buffer(self, buffer) -> None:
@@ -737,6 +875,8 @@ class MediaPlayer(QWidget):
     def _showing_local(self) -> bool:
         if self.cfg.source == "local":
             return True
+        if self.cfg.source != "auto":
+            return False  # an absent explicit external source must not quietly control the local queue
         if self.local_playing():
             return True
         ext = self._chosen_external()
@@ -838,6 +978,32 @@ class MediaPlayer(QWidget):
         self.cfg.shuffle = on
         self.save_settings()
         self._refresh()
+
+    def _toggle_shuffle(self) -> None:
+        if self._showing_local():
+            self.set_shuffle(not self.queue.shuffle)
+            return
+        ext = self._chosen_external()
+        if ext is None or not ext.can_shuffle or self._shuffle_busy:
+            return
+        self._shuffle_busy = True
+        self.b_shuffle.setEnabled(False)
+        app, on = ext.app_id, not ext.shuffle
+
+        def finished(ok):
+            self._shuffle_busy = False
+            current = self._chosen_external()
+            if ok and current is not None and current.app_id == app:
+                current.shuffle = on
+            elif not ok:
+                self.message.emit(T("Этот плеер не даёт менять перемешивание.", "This player doesn't allow changing shuffle."))
+            self._refresh()
+
+        def work():
+            ok = sessions.set_shuffle(app, on)
+            hub_call(lambda: finished(ok))
+
+        threading.Thread(target=work, name="nori-media-shuffle", daemon=True).start()
 
     def cycle_repeat(self, mode: str | None = None) -> str:
         if mode in ("off", "all", "one"):
@@ -953,8 +1119,11 @@ class MediaPlayer(QWidget):
             self.title.setText(_elide(self.title, (ext.title if ext else "") or "Ничего не играет"))
             self.sub.setText(_elide(self.sub, " · ".join(x for x in ((ext.artist, ext.album) if ext else ()) if x)))
             self.badge.setText(f"{ext.name} · обнаружено" if ext else "")
-            self.b_shuffle.setEnabled(False)
+            self.b_shuffle.setEnabled(ext is not None and ext.can_shuffle and not self._shuffle_busy)
+            self.b_shuffle.active = ext.shuffle if ext is not None else False
             self.b_repeat.setEnabled(False)
+            self.b_repeat.active = False
+            self.b_repeat.set_glyph(G["repeat"])
             if ext is not None:
                 key = f"{ext.app_id}|{ext.title}|{len(ext.thumbnail)}"
                 if key != self._external_thumb_key:
@@ -962,6 +1131,12 @@ class MediaPlayer(QWidget):
                     img = QImage.fromData(ext.thumbnail) if ext.thumbnail else None
                     self.cover.set_image(img)
                 self._show_progress(ext.position, ext.duration)
+            else:
+                self.cover.set_image(None)
+                self._external_thumb_key = ""
+                self._show_progress(0, 0)
+        self.progress.setEnabled((self.player.duration() > 0) if local else
+                                 (ext is not None and ext.can_seek and ext.duration > 0))
         glyph = G["pause"] if playing else G["play"]
         self.b_play.set_glyph(glyph)
         self.pill_play.set_glyph(glyph)
@@ -990,16 +1165,33 @@ class MediaPlayer(QWidget):
             state = json.loads(self._state_path().read_text(encoding="utf-8"))
         except (OSError, ValueError):
             state = {}
-        album = next((a for a in self.albums if os.path.normcase(a.folder) == os.path.normcase(state.get("album", ""))), None)
+        if not isinstance(state, dict):
+            state = {}
+        folder = state.get("album", "")
+        if not isinstance(folder, str):
+            folder = ""
+        album = next((a for a in self.albums if os.path.normcase(a.folder) == os.path.normcase(folder)), None)
+        if isinstance(folder, str) and folder.startswith("playlist:"):
+            saved = self.playlists.get(folder.removeprefix("playlist:"))
+            if saved:
+                resolved, _missing = saved.resolve(self.albums)
+                album = resolved if resolved.tracks else None
         if album is None:
             if self.albums:
                 self._load_album(self.albums[0], 0, play=False)
             return
-        index = next((i for i, t in enumerate(album.tracks) if os.path.normcase(t.path) == os.path.normcase(state.get("track", ""))), 0)
-        self._load_album(album, index, play=False, position_ms=int(state.get("position_ms", 0)))
+        track = state.get("track", "")
+        track = track if isinstance(track, str) else ""
+        index = next((i for i, t in enumerate(album.tracks) if os.path.normcase(t.path) == os.path.normcase(track)), 0)
+        try:
+            position = max(0, int(state.get("position_ms", 0)))
+        except (TypeError, ValueError, OverflowError):
+            position = 0
+        self._load_album(album, index, play=False, position_ms=position)
         self.player.pause()  # loads the file so the saved position is applied, without playing
 
     def close_player(self) -> None:
+        self._player_closed = True
         self.save_state()
         self._ducker().restore()
         self.player.stop()

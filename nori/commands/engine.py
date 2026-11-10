@@ -96,6 +96,7 @@ class Engine(ProductivityRules, WorkspaceRules):
             ("workspace.clipboard", self._clipboard),
             ("workspace.editing", self._editing),
             ("workspace.windows", self._window_moves),
+            ("player.playlists", self._named_playlist),
             ("memory.save", self._remember),
             ("memory.forget", self._forget),
             ("volume.mute", self._mute),
@@ -610,6 +611,20 @@ class Engine(ProductivityRules, WorkspaceRules):
         return None
 
     # ---------------------------------------------------------------- media
+
+    def _named_playlist(self, t: str) -> Outcome | None:
+        """Saving a playlist must precede the general 'remember X as Y' rule."""
+        verb = r"(?:включи|включить|поставь|запусти|запустить|давай|играй|сыграй)"
+        m = re.fullmatch(rf"{verb}\s+(?:мой\s+|свой\s+)?плейлист\s+(?P<name>.+)", t)
+        if m:
+            return Call("player.playlist", {"name": m.group("name")}, intent="player.playlist")
+        m = re.fullmatch(r"(?:сохрани|сохранить)\s+(?:(?:текущую\s+)?очередь\s+как\s+)?плейлист\s+(?P<name>.+)", t)
+        if m:
+            return Call("player.playlist_save", {"name": m.group("name")}, intent="player.playlist_save")
+        if re.fullmatch(r"(?:какие|что за)\s+(?:у меня\s+)?(?:есть\s+)?плейлисты(?:\s+(?:есть|у меня))*"
+                        r"|(?:покажи|назови|перечисли)\s+(?:мои\s+|все\s+)?плейлисты|список\s+плейлистов", t):
+            return Call("player.playlists", intent="player.playlists")
+        return None
 
     def _player(self, t: str) -> Outcome | None:
         """The DroneDesk player: its window, the user's own albums, where the music comes from, shuffle and repeat."""
