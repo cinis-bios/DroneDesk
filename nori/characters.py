@@ -68,21 +68,56 @@ class Character:
     # Piper base voice (median 183 Hz) is raised before the model re-voices it. "" = no model: the base voice itself.
     rvc: str = ""
     rvc_pitch: int = 0
+    # English (ui.language = "en"): how she is called when the recogniser reads English, her model under models/rvc/en and
+    # its pitch over the English base voice (Piper en_US-amy-low, median 216 Hz against dmitri's 190 Hz by the same
+    # measure: 2.2 semitones higher, so each drone is set 2 lower than in Russian and lands at the same pitch; not
+    # checked by ear). Weak forms count only in front of a real command.
+    en_wake_words: tuple[str, ...] = ()
+    en_aliases: tuple[str, ...] = ()
+    en_weak_aliases: tuple[str, ...] = ()
+    rvc_pitch_en: int = 0
+    name_en: str = ""
+
+    @property
+    def display_name(self) -> str:
+        """Her name as the interface writes it in the current language ("Узи" / "Uzi")."""
+        from . import i18n
+
+        return (self.name_en or self.name) if i18n.en() else self.name
 
     @property
     def call_name(self) -> str:
-        """The name to say, as hints show it ("Скажи «Эн»")."""
-        return (self.wake_words[0] if self.wake_words else self.name).capitalize()
+        """The name to say, as hints show it ("Скажи «Эн»", "Say “N”")."""
+        from . import i18n
+
+        words = self.en_wake_words if i18n.en() and self.en_wake_words else self.wake_words
+        first = words[0] if words else self.name
+        return first.upper() if len(first) == 1 else first.capitalize()
+
+    def library(self) -> dict[str, tuple[str, ...]]:
+        """Her lines in the current language: the English library (voicelines/en_<id>.py) in English, else `lines`."""
+        from . import i18n
+
+        if i18n.en():
+            from .voicelines import lines_for
+
+            return lines_for(self.id, "en")
+        return self.lines
 
     def line(self, moment: str, fallback: str = "", rng: random.Random | None = None) -> str:
-        options = self.lines.get(moment) or ()
+        options = self.library().get(moment) or ()
         return (rng or random).choice(options) if options else fallback
 
     def persona(self) -> str:
         """Added to the language model's instructions: who she is and how she talks. Rules stay the model's own. A drone
         with a researched profile (nori/profiles.py) gets that; the others the short summary below."""
+        from . import i18n
         from .profiles import profile
 
+        if i18n.en():
+            from .profiles_en import persona
+
+            return persona(self.id, self.display_name)
         researched = profile(self.id)
         if researched is not None:
             return researched.prompt(self.name)
@@ -95,6 +130,7 @@ class Character:
 ROSTER: tuple[Character, ...] = (
     Character(
         id="uzi", name="Узи",
+        name_en="Uzi", en_wake_words=("uzi", "oozie"), en_aliases=("uzzi", "uzy", "oozy", "uzi doorman", "oozi", "ooze e"), en_weak_aliases=("ozzy", "lucy", "suzy", "woozy"), rvc_pitch_en=1,
         traits=("бунтарка", "циничная", "умная, изобретательница", "упрямая и решительная", "саркастичная",
                 "закрытая, но заботится о своих"),
         style="коротко, резко, с подростковым сарказмом и закатыванием глаз; грубит в шутку, нежность прячет; "
@@ -125,6 +161,7 @@ ROSTER: tuple[Character, ...] = (
     ),
     Character(
         id="v", name="V",
+        name_en="V", en_wake_words=("v", "vee"), en_aliases=("hey v", "hey vee", "serial designation v"), en_weak_aliases=("we", "be", "b", "vi"), rvc_pitch_en=2,
         traits=("агрессивная", "импульсивная", "саркастичная", "любит пугать", "внутри сложнее, чем показывает",
                 "защищает своих, хотя не признаётся"),
         style="лениво-насмешливо, с угрожающими шутками, дразнит и подкалывает; редкая искренность прорывается и "
@@ -154,6 +191,7 @@ ROSTER: tuple[Character, ...] = (
     ),
     Character(
         id="n", name="N",
+        name_en="N", en_wake_words=("n", "en"), en_aliases=("enn", "hey n", "hey en", "serial designation n"), en_weak_aliases=("and", "an", "in", "end", "m"), rvc_pitch_en=-2,
         traits=("добрый", "восторженный", "заботливый", "оптимист", "рвётся помочь", "иногда слишком доверчивый",
                 "легко смущается"),
         style="тепло, вежливо, с восклицаниями и смущёнными извинениями; хвалит, радуется мелочам, переживает, "
@@ -183,6 +221,7 @@ ROSTER: tuple[Character, ...] = (
     ),
     Character(
         id="j", name="J",
+        name_en="J", en_wake_words=("j", "jay"), en_aliases=("jey", "hey j", "hey jay", "serial designation j"), en_weak_aliases=("jae", "jade", "k"), rvc_pitch_en=2,
         traits=("высокомерная", "властная", "думает только о работе", "держится за иерархию и статус",
                 "говорит корпоративным языком"),
         style="как менеджер из корпорации: «эффективность», «дедлайн», «оптимизировать», «отчёт», «синергия»; "
@@ -213,6 +252,7 @@ ROSTER: tuple[Character, ...] = (
     ),
     Character(
         id="cyn", name="Cyn",
+        name_en="Cyn", en_wake_words=("cyn", "cin"), en_aliases=("cynn", "sinn", "hey cyn", "hey sin"), en_weak_aliases=("sin", "seen", "sing", "son", "shin", "sean"), rvc_pitch_en=1,
         traits=("жутковатая", "странная", "непредсказуемая", "слишком вежливая", "кажется наивной и детской"),
         style="очень вежливо и по-детски, как маленькая служанка; запинается, повторяет слова, вставляет "
               "неуместную радость; ощущение, что за вежливостью что-то не так. Без угроз и насилия.",
@@ -243,6 +283,7 @@ ROSTER: tuple[Character, ...] = (
     ),
     Character(
         id="nori", name="Нори",
+        name_en="Nori", en_wake_words=("nori",), en_aliases=("norry", "nora"),
         traits=("прямолинейная", "язвительная", "нестандартно мыслит", "учёный и изобретатель",
                 "яростно защищает семью"),
         style="резко и в лоб, с колкостями (в этом Узи похожа на неё); энергично, без церемоний, с азартом учёного.",
@@ -323,3 +364,28 @@ def current(settings_character: str, avatar_folder: str = "") -> Character:
         if character.avatar and character.avatar == avatar_folder:
             return character
     return BY_ID[DEFAULT]
+
+
+def voice_for(character: Character, voice_settings, models_dir) -> tuple[str | None, int]:
+    """Her RVC model folder and pitch in the current language: models/rvc/<id> and her Russian pitch, or in English
+    models/rvc/en/<id> and her English pitch (None: no model of that language, the plain base voice speaks). The
+    settings' tables override the pitch per drone ({"v": 5}) without touching the code."""
+    from pathlib import Path
+
+    from . import i18n
+
+    if not character.rvc:
+        return None, 0
+    if i18n.en():
+        folder = Path(models_dir) / "rvc" / "en" / character.rvc
+        table, own = getattr(voice_settings, "rvc_pitch_by_character_en", {}) or {}, character.rvc_pitch_en
+        found = folder.is_dir() and any(folder.glob("*.pth"))
+    else:
+        folder = Path(models_dir) / "rvc" / character.rvc
+        table, own = getattr(voice_settings, "rvc_pitch_by_character", {}) or {}, character.rvc_pitch
+        found = True  # as before: a missing Russian model is reported by the voice itself (check_voice)
+    try:
+        pitch = int(table.get(character.id, own))
+    except (TypeError, ValueError, AttributeError):
+        pitch = own
+    return (str(folder) if found else None), pitch

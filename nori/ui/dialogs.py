@@ -1,4 +1,4 @@
-"""Settings and alias manager - plain, Russian, only what a user actually changes."""
+"""Settings and alias manager - plain, in her language (Russian or English), only what a user actually changes."""
 
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ from PySide6.QtWidgets import (QFrame, QScrollArea, QWidget,
     QTableWidgetItem, QVBoxLayout,
 )
 
+from .. import i18n
 from ..config import Settings
+from ..i18n import T
 from ..memory import AliasStore
 
 STYLE = """
@@ -30,6 +32,8 @@ QSlider::groove:horizontal { height: 4px; background: #3a3058; border-radius: 2p
 QSlider::handle:horizontal { background: #bd8dfb; width: 14px; margin: -6px 0; border-radius: 7px; }
 """
 
+AI_STATUS_EN = {"ready": "Ready", "not_installed": "Model not installed", "unavailable": "Ollama is not running",
+                "unknown": "Not checked", "loading": "Loading", "error": "Error"}
 AI_STATUS = {
     "ready": "Готова",
     "not_installed": "Модель не установлена",
@@ -50,7 +54,7 @@ def _slider(minimum: int, maximum: int, value: int) -> QSlider:
 class SettingsDialog(QDialog):
     def __init__(self, settings: Settings, microphones: list[str], voice_status: str, ai_check, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Настройки DroneDesk")
+        self.setWindowTitle(T("Настройки DroneDesk", "DroneDesk settings"))
         self.setStyleSheet(STYLE)
         self.setMinimumWidth(460)
         self.settings = settings
@@ -65,140 +69,217 @@ class SettingsDialog(QDialog):
         scroll.setWidget(page)
         outer.addWidget(scroll)
 
+        # --- language
+        language = QGroupBox(T("Язык", "Language"))
+        form = QFormLayout(language)
+        self.language = QComboBox()
+        self.language.addItem("Русский", "ru")
+        self.language.addItem("English", "en")
+        self.language.setCurrentIndex(max(0, self.language.findData(getattr(settings.ui, "language", "ru"))))
+        self.language.setToolTip(T("Команды, её реплики, голос и меню. Применяется сразу, голос перезагружается за пару секунд.",
+                                   "Commands, her lines, the voice and the menus. Applies at once; the voice reloads in a few seconds."))
+        form.addRow(T("Язык:", "Language:"), self.language)
+        self.clock_format = QComboBox()
+        self.clock_format.addItem(T("Как принято для языка (RU: 24 ч, EN: 12 ч)", "As usual for the language (RU: 24 h, EN: 12 h)"), "auto")
+        self.clock_format.addItem(T("24 часа (19:30)", "24-hour (19:30)"), "24h")
+        self.clock_format.addItem(T("12 часов (7:30 PM / 7:30 вечера)", "12-hour (7:30 PM)"), "12h")
+        self.clock_format.setCurrentIndex(max(0, self.clock_format.findData(getattr(settings.ui, "clock_format", "auto"))))
+        form.addRow(T("Время:", "Clock:"), self.clock_format)
+        layout.addWidget(language)
+
         # --- microphone
-        mic = QGroupBox("Микрофон и пробуждение")
+        mic = QGroupBox(T("Микрофон и пробуждение", "Microphone and wake-up"))
         form = QFormLayout(mic)
         self.mic = QComboBox()
-        self.mic.addItem("По умолчанию Windows", None)
+        self.mic.addItem(T("По умолчанию Windows", "Windows default"), None)
         for name in microphones:
             self.mic.addItem(name, name)
         index = self.mic.findData(settings.stt.input_device)
         self.mic.setCurrentIndex(max(0, index))
-        form.addRow("Микрофон:", self.mic)
+        form.addRow(T("Микрофон:", "Microphone:"), self.mic)
         self.sensitivity = _slider(0, 100, settings.stt.sensitivity)
-        form.addRow("Чувствительность:", self.sensitivity)
+        form.addRow(T("Чувствительность:", "Sensitivity:"), self.sensitivity)
         from ..characters import current
 
         self.character = current(settings.ui.character, settings.ui.avatar)
         c = self.character
-        self.voice_wake = QCheckBox(f"Просыпаться по имени «{c.call_name}»")
+        self.voice_wake = QCheckBox(T(f"Просыпаться по имени «{c.call_name}»", f"Wake on her name “{c.call_name}”"))
         self.voice_wake.setChecked(settings.wake.enabled)
         form.addRow(self.voice_wake)
-        known = QLabel(", ".join(dict.fromkeys((*c.wake_words, *c.aliases))))
+        known = QLabel(", ".join(dict.fromkeys((*c.en_wake_words, *c.en_aliases) if i18n.en() else (*c.wake_words, *c.aliases))))
         known.setWordWrap(True)
-        known.setToolTip("Имена других дронов её не будят. Сменить дрона: «переключись на Джей» или меню трея.")
-        form.addRow(f"Имя ({c.name}):", known)
+        known.setToolTip(T("Имена других дронов её не будят. Сменить дрона: «переключись на Джей» или меню трея.", "Other drones' names don't wake her. To switch drones: “switch to J” or the tray menu."))
+        form.addRow(T(f"Имя ({c.name}):", f"Name ({c.display_name}):"), known)
         own = settings.wake.extra.get(c.id, []) if c.id != "nori" else settings.wake.strong
         self.wake_words = QLineEdit(", ".join(own))
-        self.wake_words.setToolTip("Как распознаватель пишет имя на вашем голосе, если она не откликается. "
-                                   "Слова через запятую; действуют только для этого персонажа.")
-        form.addRow("Свои варианты:", self.wake_words)
+        self.wake_words.setToolTip(T("Как распознаватель пишет имя на вашем голосе, если она не откликается. ", "How the recogniser writes her name in your voice, if she doesn't respond. ") +
+                                   T("Слова через запятую; действуют только для этого персонажа.", "Words separated by commas; only for this character."))
+        form.addRow(T("Свои варианты:", "Your own forms:"), self.wake_words)
         learned = settings.wake.learned.get(c.id, []) if isinstance(settings.wake.learned, dict) else []
-        found = QLabel(", ".join(learned) if learned else "ничего")
+        found = QLabel(", ".join(learned) if learned else T("ничего", "nothing"))
         found.setWordWrap(True)
-        found.setToolTip("Как имя записалось на вашем голосе. Подобрать: трей → Дополнительно → «Подобрать имя по голосу…». "
-                         "Такие написания зовут её только перед командой.")
-        form.addRow("Подобрано по голосу:", found)
+        found.setToolTip(T("Как имя записалось на вашем голосе. Подобрать: трей → Дополнительно → «Подобрать имя по голосу…». ", "How her name was written in your voice. To tune it: tray → More → “Tune her name to my voice…”. ") +
+                         T("Такие написания зовут её только перед командой.", "Such spellings call her only in front of a command."))
+        form.addRow(T("Подобрано по голосу:", "Tuned to your voice:"), found)
         self.hotkey = QLineEdit(settings.wake.hotkey)
-        form.addRow("Горячая клавиша:", self.hotkey)
+        form.addRow(T("Горячая клавиша:", "Hotkey:"), self.hotkey)
         layout.addWidget(mic)
 
         # --- battery
-        power = QGroupBox("Батарея")
+        power = QGroupBox(T("Батарея", "Battery"))
         form = QFormLayout(power)
-        self.power_saver = QCheckBox("Экономить заряд: на батарее слушать только по клику")
+        self.power_saver = QCheckBox(T("Экономить заряд: на батарее слушать только по клику", "Save battery: on battery, listen only on a click"))
         self.power_saver.setChecked(settings.power.saver)
-        self.power_saver.setToolTip("Слушать имя значит распознавать каждую фразу в комнате, и это больше всего нагружает "
-                                    "процессор. Ниже порога (и когда включена экономия Windows) она слушает только после клика "
-                                    "или горячей клавиши, а с зарядкой возвращается к имени.")
+        self.power_saver.setToolTip(T("Слушать имя значит распознавать каждую фразу в комнате, и это больше всего нагружает ", "Listening for her name means recognising every phrase in the room, which loads the ") +
+                                    T("процессор. Ниже порога (и когда включена экономия Windows) она слушает только после клика ", "processor most. Below the threshold (and in Windows battery saver) she listens only after a click ") +
+                                    T("или горячей клавиши, а с зарядкой возвращается к имени.", "or the hotkey, and goes back to her name when charging."))
         form.addRow(self.power_saver)
         self.power_below = QSpinBox()
         self.power_below.setRange(5, 60)
         self.power_below.setSuffix(" %")
         self.power_below.setValue(settings.power.below_percent)
-        form.addRow("Считать заряд низким при:", self.power_below)
+        form.addRow(T("Считать заряд низким при:", "Battery counts as low at:"), self.power_below)
         layout.addWidget(power)
 
         # --- voice
-        voice = QGroupBox("Голос")
+        voice = QGroupBox(T("Голос", "Voice"))
         form = QFormLayout(voice)
-        engine = {"xtts": "XTTS-v2 (голос дрона)", "rvc": "RVC (голос дрона)"}.get(settings.voice.backend, Path(settings.voice.model_path).name)
-        form.addRow("Движок:", QLabel(engine))
-        form.addRow("Состояние:", QLabel(voice_status))
+        engine = {"xtts": T("XTTS-v2 (голос дрона)", "XTTS-v2 (Russian only; RVC speaks in English)"), "rvc": T("RVC (голос дрона)", "RVC (drone voice)")}.get(settings.voice.backend, Path(settings.voice.model_path).name)
+        form.addRow(T("Движок:", "Engine:"), QLabel(engine))
+        form.addRow(T("Состояние:", "Status:"), QLabel(voice_status))
         self.speed = _slider(70, 150, int(settings.voice.speed * 100))
-        form.addRow("Скорость речи:", self.speed)
+        form.addRow(T("Скорость речи:", "Speech speed:"), self.speed)
         self.volume = _slider(10, 100, int(settings.voice.volume * 100))
-        form.addRow("Громкость голоса:", self.volume)
+        form.addRow(T("Громкость голоса:", "Voice volume:"), self.volume)
         layout.addWidget(voice)
 
         # --- local AI
-        ai = QGroupBox("Локальный ИИ (для разговоров)")
+        ai = QGroupBox(T("Локальный ИИ (для разговоров)", "Local AI (for conversation)"))
         form = QFormLayout(ai)
-        self.ai_enabled = QCheckBox("Использовать локальную модель")
+        self.ai_enabled = QCheckBox(T("Использовать локальную модель", "Use the local model"))
         self.ai_enabled.setChecked(settings.ai.enabled)
         form.addRow(self.ai_enabled)
         self.ai_model = QLineEdit(settings.ai.model)
-        form.addRow("Модель Ollama:", self.ai_model)
+        form.addRow(T("Модель Ollama:", "Ollama model:"), self.ai_model)
         row = QHBoxLayout()
         self.ai_status = QLabel("—")
-        check = QPushButton("Проверить")
+        check = QPushButton(T("Проверить", "Check"))
         check.clicked.connect(self._check_ai)
         row.addWidget(self.ai_status, 1)
         row.addWidget(check)
-        form.addRow("Состояние:", row)
-        self.ai_remember = QCheckBox("Помнить последние реплики разговора между запусками")
+        form.addRow(T("Состояние:", "Status:"), row)
+        self.ai_remember = QCheckBox(T("Помнить последние реплики разговора между запусками", "Remember the last lines of the conversation between runs"))
         self.ai_remember.setChecked(settings.ai.remember_chat)
         form.addRow(self.ai_remember)
         layout.addWidget(ai)
 
         # --- calendar
-        calendar = QGroupBox("Расписание")
+        calendar = QGroupBox(T("Расписание", "Schedule"))
         form = QFormLayout(calendar)
         self.remind_minutes = QSpinBox()
         self.remind_minutes.setRange(1, 120)
-        self.remind_minutes.setSuffix(" мин")
+        self.remind_minutes.setSuffix(T(" мин", " min"))
         self.remind_minutes.setValue(settings.calendar.remind_minutes)
-        form.addRow("Напоминать о встрече за:", self.remind_minutes)
+        form.addRow(T("Напоминать о встрече за:", "Remind about a meeting:"), self.remind_minutes)
         self.ics = QLineEdit(", ".join(settings.calendar.ics))
-        self.ics.setPlaceholderText("Адрес календаря в формате iCal или путь к файлу .ics")
-        self.ics.setToolTip("Необязательно. В Google Календаре: настройки календаря → «Закрытый адрес в формате iCal». Этот адрес — "
-                            "ваш секрет: он хранится только в settings.json. Календарь читается раз в час, ничего не отправляется.")
-        form.addRow("Календари:", self.ics)
+        self.ics.setPlaceholderText(T("Адрес календаря в формате iCal или путь к файлу .ics", "A calendar address in iCal format or a path to an .ics file"))
+        self.ics.setToolTip(T("Необязательно. В Google Календаре: настройки календаря → «Закрытый адрес в формате iCal». Этот адрес — ", "Optional. In Google Calendar: calendar settings → “Secret address in iCal format”. This address is ") +
+                            T("ваш секрет: он хранится только в settings.json. Календарь читается раз в час, ничего не отправляется.", "your secret: it is kept only in settings.json. The calendar is read once an hour; nothing is sent."))
+        form.addRow(T("Календари:", "Calendars:"), self.ics)
         layout.addWidget(calendar)
 
         # --- look
-        look = QGroupBox("Внешний вид")
+        look = QGroupBox(T("Внешний вид", "Look"))
         form = QFormLayout(look)
         self.animation = QComboBox()
-        for label, value in (("Яркая", "enhanced"), ("Обычная", "full"), ("Сдержанная", "reduced"), ("Выключена", "off")):
+        for label, value in ((T("Яркая", "Vivid"), "enhanced"), (T("Обычная", "Normal"), "full"), (T("Сдержанная", "Subtle"), "reduced"), (T("Выключена", "Off"), "off")):
             self.animation.addItem(label, value)
         self.animation.setCurrentIndex(max(0, self.animation.findData(settings.ui.animation)))
-        form.addRow("Анимация:", self.animation)
-        self.on_top = QCheckBox("Поверх всех окон")
+        form.addRow(T("Анимация:", "Animation:"), self.animation)
+        self.on_top = QCheckBox(T("Поверх всех окон", "Always on top"))
         self.on_top.setChecked(settings.ui.always_on_top)
         form.addRow(self.on_top)
-        self.easter_eggs = QCheckBox("Пасхалки (секретные фразы, реакция на частые клики)")
+        self.easter_eggs = QCheckBox(T("Пасхалки (секретные фразы, реакция на частые клики)", "Easter eggs (secret phrases, reactions to many clicks)"))
         self.easter_eggs.setChecked(settings.ui.easter_eggs)
         form.addRow(self.easter_eggs)
-        self.idle_remarks = QCheckBox("Реплики от себя, когда долго тихо (раз в 15–30 минут, в облачке)")
+        self.idle_remarks = QCheckBox(T("Реплики от себя, когда долго тихо (раз в 15–30 минут, в облачке)", "Her own remarks when it's quiet for long (every 15–30 minutes, in the bubble)"))
         self.idle_remarks.setChecked(settings.ui.idle_remarks)
         form.addRow(self.idle_remarks)
-        self.idle_voice = QCheckBox("…и произносить их вслух")
+        self.idle_voice = QCheckBox(T("…и произносить их вслух", "…and say them out loud"))
         self.idle_voice.setChecked(settings.ui.idle_voice)
         self.idle_voice.setEnabled(settings.ui.idle_remarks)
         self.idle_remarks.toggled.connect(self.idle_voice.setEnabled)
         form.addRow(self.idle_voice)
-        self.autostart = QCheckBox("Запускать вместе с Windows")
+        self.egg_minimal = QCheckBox(T("Минимум вмешательств: пасхалки только в ответ на прямую фразу", "Minimal: easter eggs only in answer to a direct phrase"))
+        self.egg_minimal.setChecked(getattr(settings.ui, "egg_mode", "full") == "minimal")
+        self.egg_minimal.setEnabled(settings.ui.easter_eggs)
+        self.easter_eggs.toggled.connect(self.egg_minimal.setEnabled)
+        form.addRow(self.egg_minimal)
+        self.night_quiet = QCheckBox(T("Ночью (23:00–5:00) говорить меньше и короче", "At night (11 PM–5 AM) say less and keep it short"))
+        self.night_quiet.setChecked(getattr(settings.ui, "night_quiet", True))
+        form.addRow(self.night_quiet)
+        self.usage_stats = QCheckBox(T("Считать, что я открываю (только названия, на этом компьютере), и раз в неделю рассказывать", "Count what I open (names only, on this computer) and tell me once a week"))
+        self.usage_stats.setChecked(getattr(settings.ui, "usage_stats", False))
+        form.addRow(self.usage_stats)
+        self.autostart = QCheckBox(T("Запускать вместе с Windows", "Start with Windows"))
         self.autostart.setChecked(settings.start_with_windows)
         form.addRow(self.autostart)
         layout.addWidget(look)
 
-        note = QLabel("Микрофон и горячая клавиша применяются после перезапуска DroneDesk.")
+        # --- media player (nori/ui/player.py)
+        m = settings.media
+        media = QGroupBox(T("Медиаплеер", "Media player"))
+        form = QFormLayout(media)
+        self.media_enabled = QCheckBox(T("Плеер рядом с аватаркой", "Player next to the avatar"))
+        self.media_enabled.setChecked(m.enabled)
+        form.addRow(self.media_enabled)
+        self.media_folders = QLineEdit("; ".join(m.folders))
+        self.media_folders.setPlaceholderText(T("Пусто = Музыка, Видео и папка Media DroneDesk", "Empty = Music, Videos and DroneDesk's Media folder"))
+        form.addRow(T("Папки:", "Folders:"), self.media_folders)
+        self.media_source = QComboBox()
+        for label, value in ((T("Авто (что играет)", "Auto (what plays)"), "auto"), (T("Мои файлы", "My files"), "local"),
+                             (T("Яндекс Музыка", "Yandex Music"), "yandex"), ("Spotify", "spotify"), (T("Браузер", "Browser"), "browser")):
+            self.media_source.addItem(label, value)
+        self.media_source.setCurrentIndex(max(0, self.media_source.findData(m.source)))
+        form.addRow(T("Источник:", "Source:"), self.media_source)
+        self.media_external = QCheckBox(T("Показывать Яндекс Музыку, Spotify и браузеры (медиасеансы Windows)", "Show Yandex Music, Spotify and browsers (Windows media sessions)"))
+        self.media_external.setChecked(m.show_external)
+        form.addRow(self.media_external)
+        self.media_on_top = QCheckBox(T("Плеер поверх всех окон", "Player always on top"))
+        self.media_on_top.setChecked(m.always_on_top)
+        form.addRow(self.media_on_top)
+        self.media_follow = QCheckBox(T("Следовать за аватаркой", "Follow the avatar"))
+        self.media_follow.setChecked(m.placement == "follow")
+        form.addRow(self.media_follow)
+        self.media_auto_hide = QCheckBox(T("Сворачивать в кнопку, когда мышь далеко", "Collapse to a button when the mouse is away"))
+        self.media_auto_hide.setChecked(m.auto_hide)
+        form.addRow(self.media_auto_hide)
+        self.media_resume = QCheckBox(T("Помнить трек и позицию", "Remember the track and position"))
+        self.media_resume.setChecked(m.resume)
+        form.addRow(self.media_resume)
+        self.media_duck = QCheckBox(T("Приглушать плеер, пока дрон говорит", "Lower the player while the drone speaks"))
+        self.media_duck.setChecked(m.duck)
+        form.addRow(self.media_duck)
+        self.media_duck_level = _slider(5, 100, m.duck_level)
+        form.addRow(T("Громкость при речи, %:", "Volume while she speaks, %:"), self.media_duck_level)
+        self.media_duck_external = QCheckBox(T("…и громкость самого приложения (Яндекс, Spotify) в микшере. Общая громкость Windows не меняется", "…and the app's own mixer volume (Yandex, Spotify). The Windows volume never changes"))
+        self.media_duck_external.setChecked(m.duck_external)
+        form.addRow(self.media_duck_external)
+        self.media_dance = QCheckBox(T("Аватарка двигается под музыку", "The avatar moves to the music"))
+        self.media_dance.setChecked(m.dance)
+        form.addRow(self.media_dance)
+        self.media_dance_level = _slider(0, 100, m.dance_intensity)
+        form.addRow(T("Сила движений:", "Movement strength:"), self.media_dance_level)
+        self.media_nori_accent = QLineEdit(m.nori_accent)
+        form.addRow(T("Цвет плеера у Нори (#RRGGBB):", "Nori's player colour (#RRGGBB):"), self.media_nori_accent)
+        layout.addWidget(media)
+
+        note = QLabel(T("Микрофон и горячая клавиша применяются после перезапуска DroneDesk.", "The microphone and the hotkey apply after DroneDesk restarts."))
         note.setStyleSheet("color: #9a90b8; font-size: 9pt;")
         outer.addWidget(note)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Save).setText("Сохранить")
-        buttons.button(QDialogButtonBox.Cancel).setText("Отмена")
+        buttons.button(QDialogButtonBox.Save).setText(T("Сохранить", "Save"))
+        buttons.button(QDialogButtonBox.Cancel).setText(T("Отмена", "Cancel"))
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         outer.addWidget(buttons)
@@ -209,7 +290,7 @@ class SettingsDialog(QDialog):
         self.resize(max(self.minimumWidth(), page.sizeHint().width() + 40), min(wanted, int(area.height() * 0.9)) if area else wanted)
 
     def _check_ai(self) -> None:
-        self.ai_status.setText(AI_STATUS.get(self._ai_check(self.ai_model.text().strip()), "—"))
+        self.ai_status.setText((AI_STATUS_EN if i18n.en() else AI_STATUS).get(self._ai_check(self.ai_model.text().strip()), "—"))
 
     def apply(self) -> None:
         s = self.settings
@@ -237,33 +318,56 @@ class SettingsDialog(QDialog):
         s.ui.easter_eggs = self.easter_eggs.isChecked()
         s.ui.idle_remarks = self.idle_remarks.isChecked()
         s.ui.idle_voice = self.idle_voice.isChecked()
+        s.ui.egg_mode = "minimal" if self.egg_minimal.isChecked() else "full"
+        s.ui.night_quiet = self.night_quiet.isChecked()
+        s.ui.usage_stats = self.usage_stats.isChecked()
         s.start_with_windows = self.autostart.isChecked()
+        s.ui.language = self.language.currentData() or "ru"
+        s.ui.clock_format = self.clock_format.currentData() or "auto"
+        m = s.media
+        m.enabled = self.media_enabled.isChecked()
+        m.folders = [f.strip() for f in self.media_folders.text().split(";") if f.strip()]
+        m.source = self.media_source.currentData() or "auto"
+        m.show_external = self.media_external.isChecked()
+        m.always_on_top = self.media_on_top.isChecked()
+        if self.media_follow.isChecked():
+            m.placement = "follow"
+        elif m.placement == "follow":
+            m.placement = "manual"
+        m.auto_hide = self.media_auto_hide.isChecked()
+        m.resume = self.media_resume.isChecked()
+        m.duck = self.media_duck.isChecked()
+        m.duck_level = self.media_duck_level.value()
+        m.duck_external = self.media_duck_external.isChecked()
+        m.dance = self.media_dance.isChecked()
+        m.dance_intensity = self.media_dance_level.value()
+        m.nori_accent = self.media_nori_accent.text().strip() or m.nori_accent
         s.save()
 
 
 class AliasDialog(QDialog):
     def __init__(self, store: AliasStore, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Мои названия")
+        self.setWindowTitle(T("Мои названия", "My names"))
         self.setStyleSheet(STYLE)
         self.resize(520, 360)
         self.store = store
         layout = QVBoxLayout(self)
-        hint = QLabel("Сказать: «Нори, запомни YouTube Music под названием музыка» — и потом «открой музыку».")
+        hint = QLabel(T("Сказать: «Нори, запомни YouTube Music под названием музыка» — и потом «открой музыку».", "Say: “remember YouTube Music as music”, and then “open music”."))
         hint.setWordWrap(True)
         layout.addWidget(hint)
         self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels(["Название", "Что открывает"])
+        self.table.setHorizontalHeaderLabels([T("Название", "Name"), T("Что открывает", "What it opens")])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         layout.addWidget(self.table)
         row = QHBoxLayout()
-        delete = QPushButton("Удалить")
+        delete = QPushButton(T("Удалить", "Delete"))
         delete.clicked.connect(self._delete)
-        export = QPushButton("Сохранить копию…")
+        export = QPushButton(T("Сохранить копию…", "Save a copy…"))
         export.clicked.connect(self._export)
-        close = QPushButton("Закрыть")
+        close = QPushButton(T("Закрыть", "Close"))
         close.clicked.connect(self.accept)
         row.addWidget(delete)
         row.addWidget(export)
@@ -284,12 +388,12 @@ class AliasDialog(QDialog):
         if row < 0:
             return
         name = self.table.item(row, 0).text()
-        if QMessageBox.question(self, "Удалить", f"Забыть название «{name}»?") == QMessageBox.Yes:
+        if QMessageBox.question(self, T("Удалить", "Delete"), T(f"Забыть название «{name}»?", f"Forget the name “{name}”?")) == QMessageBox.Yes:
             self.store.remove(name)
             self._fill()
 
     def _export(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Сохранить копию", "nori-названия.json", "JSON (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, T("Сохранить копию", "Save a copy"), "nori-названия.json", "JSON (*.json)")
         if path and self.store.path.exists():
             shutil.copy2(self.store.path, path)
         elif path:

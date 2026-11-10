@@ -356,6 +356,21 @@ def test_paths_outside_the_approved_folders_and_system_paths_are_refused(folders
             fm.check(bad)
 
 
+def test_open_never_runs_a_program_a_script_or_a_shortcut(folders):
+    from nori.productivity.files import RunsCode
+
+    opened = []
+    fm = FileManager(roots=folders, opener=opened.append)
+    for name in ("setup.EXE", "run.bat", "Игра.lnk", "fix.ps1", "page.url"):
+        with pytest.raises(RunsCode):
+            fm.open(_touch(folders["desktop"] / name))
+    assert opened == []
+    document = _touch(folders["desktop"] / "отчёт.docx")
+    fm.open(document)
+    fm.open(folders["desktop"])  # a folder is a folder, whatever its name ends with
+    assert opened == [str(document.resolve()), str(folders["desktop"].resolve())]
+
+
 def test_delete_goes_to_the_recycle_bin_and_never_takes_a_root(folders):
     binned = []
     fm = FileManager(roots=folders, recycler=lambda p: (binned.append(p.name), True)[1])

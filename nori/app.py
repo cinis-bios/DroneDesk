@@ -25,6 +25,8 @@ from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox, QS
 
 from . import __version__
 from .ai import LocalAI, build_context
+from . import i18n
+from .i18n import T, state_label
 from .assistant import Assistant, State
 from .catalog import Catalog
 from .entities import EntityStore
@@ -164,6 +166,7 @@ class NoriApp:
     def __init__(self, app: QApplication) -> None:
         self.app = app
         self.settings = Settings.load()
+        i18n.set_language(self.settings.ui.language, self.settings.ui.clock_format)  # before anything says a word
         self.bridge = Bridge()
         data = data_dir()
         self.aliases = AliasStore(data / "aliases.json")
@@ -215,18 +218,21 @@ class NoriApp:
             self.speaker = SilentSpeaker()
 
         self.stt_problem = ""
+        hearing_ready = threading.Event()  # the voice model loads after the recogniser: together they took five times as long
+        self.speaker.start_gate = hearing_ready
         try:
             self.listener: Listener | None = Listener(
                 self.settings.stt,
                 on_partial=self.bridge.heard_partial.emit,
                 on_final=self.bridge.heard_final.emit,
                 on_level=self.bridge.mic_level.emit,
-                on_error=self.bridge.problem.emit,
-                on_ready=self.bridge.stt_ready.emit,
+                on_error=lambda text: (hearing_ready.set(), self.bridge.problem.emit(text)),
+                on_ready=lambda: (hearing_ready.set(), self.bridge.stt_ready.emit()),
             )
         except SttError as error:
             self.stt_problem = str(error)
             self.listener = None
+            hearing_ready.set()
 
         self.entities = EntityStore(data_dir() / "entities.json")
         self.engine.entities = self.entities
@@ -291,6 +297,10 @@ class NoriApp:
         self.show_server.listen(_show_channel())
         self.show_server.newConnection.connect(self._show_requested)
 
+        self.player = None
+        if self.settings.media.enabled:
+            self._start_player()
+
         self._build_menu()
         self.tray = QSystemTrayIcon(self._icon())
         self.app.setWindowIcon(self._icon())  # the settings dialogs and the taskbar entry of any window we open
@@ -344,7 +354,8 @@ class NoriApp:
         from .eggs import date_line
 
         special = date_line(self.assistant.character.id, datetime.date.today()) if self.settings.ui.easter_eggs else ""
-        return (special or self.assistant.reactions.pick("startup")
+        return (special or self.assistant.hidden.startup()  # the time of day or, rarely, a line of its own (hidden.py)
+                or self.assistant.reactions.pick("startup")
                 or self.assistant.character.line("greeting", "Привет!"))  # a drone without a library (Nori)
 
     def _on_stt_ready(self) -> None:
@@ -394,8 +405,20 @@ class NoriApp:
         a = self.assistant
         if not self.settings.ui.easter_eggs or a.calibration is not None or a.state not in (State.WAITING, State.SLEEPING):
             return
+        if a.hidden.quiet_now():
+            return  # the minimal mode, or the night: nothing nobody asked for
         from .eggs import egg_line
 
+        if a.state is State.WAITING:
+            idle, locked = a._presence()
+            beat = a.hidden.ambient(idle, locked)  # J's working day, the weekly count (hidden.py)
+            if beat is not None and beat.text:
+                self._on_bubble(beat.text, "status")
+                if beat.react:
+                    self.avatar.react(beat.react)
+                if beat.voice and a._voiced():
+                    a._speak(beat.text)
+                return
         now = _time.time()
         if now >= self._next_glitch:
             self._next_glitch = now + random.uniform(3, 6) * 3600
@@ -411,13 +434,14 @@ class NoriApp:
     def _on_state(self, state: State) -> None:
         self.avatar.set_state(state)
         self.bubble.hold(state is State.SPEAKING)
-        self.tray.setToolTip(f"{PRODUCT}: {state.value}")
-        self.sleep_action.setText("Проснуться" if state is State.SLEEPING else "Спать")
+        self.tray.setToolTip(f"{PRODUCT}: {state_label(state)}")
+        self.sleep_action.setText(T("Проснуться", "Wake up") if state is State.SLEEPING else T("Спать", "Sleep"))
         if to_ui(state) is UiState.IDLE:
             # What the bubble said about listening or hearing is over; do not let it linger.
             self.bubble.dismiss_listening()
 
     def _on_bubble(self, text: str, kind: str) -> None:
+        text = i18n.localize(text, kind)  # in English nothing Russian is shown (i18n.py)
         if kind in ("success", "error"):
             self.avatar.flash(kind == "success")
         if self.settings.ui.show_bubble:
@@ -427,6 +451,59 @@ class NoriApp:
         self.settings.ui.x, self.settings.ui.y = pos.x(), pos.y()
         self.settings.save()
         self.bubble.reposition(self.avatar.frameGeometry())
+        if self.player is not None and self.player.isVisible():
+            self.player.follow_avatar()
+
+    def _start_player(self) -> None:
+        """The compact media player left of the drone (nori/ui/player.py); voice tools reach it through its hub."""
+        from types import SimpleNamespace
+
+        from .tools import media as media_tools
+        from .ui import player as player_ui
+
+        hub = player_ui.hub()  # created here, on the GUI thread
+        self.player = player_ui.MediaPlayer(self.settings.media, self.avatar,
+                                            speaking=lambda: bool(getattr(self.speaker, "busy", False)),
+                                            save=self.settings.save)
+        hub.player = self.player
+        media_tools.PLAYER = SimpleNamespace(hub=hub, window=self.player)
+        self.player.set_character(self.assistant.character.id, animate=False)
+        self.avatar.music_intensity = self.settings.media.dance_intensity / 100
+        self.player.dance.connect(self.avatar.set_music)
+        self.player.message.connect(lambda text: self._on_bubble(text, "error"))
+
+    def _apply_media_settings(self) -> None:
+        """After the settings dialog: the player follows at once (folders are read again, nothing restarts)."""
+        m = self.settings.media
+        self.avatar.music_intensity = m.dance_intensity / 100
+        if self.player is None:
+            if m.enabled:
+                self._start_player()
+            return
+        if not m.enabled:
+            self.player.set_mode("hidden", remember=False)
+            self.player.player.pause()
+            return
+        self.player.set_on_top(m.always_on_top)
+        if m.show_external:
+            self.player.poll_timer.start()
+        else:
+            self.player.poll_timer.stop()
+            self.player.sessions = []
+        self.player.set_character(self.assistant.character.id, animate=False)
+        self.player.rescan()
+        self.player.follow_avatar()
+
+    def _toggle_player(self) -> None:
+        if self.player is None:
+            self.settings.media.enabled = True
+            self.settings.save()
+            self._start_player()
+            self.player.set_mode("mini")
+        elif self.player.isVisible():
+            self.player.set_mode("hidden")
+        else:
+            self.player.show_player()
 
     def _on_tray(self, reason) -> None:
         if reason == QSystemTrayIcon.Trigger:
@@ -456,58 +533,59 @@ class NoriApp:
             "QMenu::separator { height: 1px; background: #2e2648; margin: 4px 8px; }"
         )
         hotkey = hotkey_label(self.settings.wake.hotkey)
-        menu.addAction(f"Слушать ({hotkey})", self.assistant.activate)
-        menu.addAction("Написать команду…", self._type_command)
-        self.sleep_action = menu.addAction("Спать", self._toggle_sleep)
+        menu.addAction(T(f"Слушать ({hotkey})", f"Listen ({hotkey})"), self.assistant.activate)
+        menu.addAction(T("Написать команду…", "Type a command…"), self._type_command)
+        self.sleep_action = menu.addAction(T("Спать", "Sleep"), self._toggle_sleep)
+        menu.addAction(T("Плеер: показать / скрыть", "Player: show / hide"), self._toggle_player)
         menu.addSeparator()
         # One place for the drone (it used to be three: "Выбрать дрона", "Персонаж", "Заставка")
-        self.character_menu = menu.addMenu("Дрон")
+        self.character_menu = menu.addMenu(T("Дрон", "Drone"))
         self.character_menu.aboutToShow.connect(self._fill_characters)
-        look = menu.addMenu("Вид")
-        anim = look.addMenu("Анимация")
+        look = menu.addMenu(T("Вид", "Look"))
+        anim = look.addMenu(T("Анимация", "Animation"))
         group = QActionGroup(anim)
-        for label, value in (("Яркая", "enhanced"), ("Обычная", "full"), ("Сдержанная", "reduced"), ("Выключена", "off")):
+        for label, value in ((T("Яркая", "Vivid"), "enhanced"), (T("Обычная", "Normal"), "full"), (T("Сдержанная", "Subtle"), "reduced"), (T("Выключена", "Off"), "off")):
             action = anim.addAction(label, lambda v=value: self._set_animation(v))
             action.setCheckable(True)
             action.setChecked(self.settings.ui.animation == value)
             group.addAction(action)
-        self.on_top_action = look.addAction("Поверх всех окон", self._toggle_on_top)
+        self.on_top_action = look.addAction(T("Поверх всех окон", "Always on top"), self._toggle_on_top)
         self.on_top_action.setCheckable(True)
         self.on_top_action.setChecked(self.settings.ui.always_on_top)
         look.addSeparator()
-        look.addAction("Своя картинка: открыть папку", self._open_portrait_folder)
-        look.addAction("Своя картинка: перечитать", self._reload_portrait)
+        look.addAction(T("Своя картинка: открыть папку", "Own picture: open folder"), self._open_portrait_folder)
+        look.addAction(T("Своя картинка: перечитать", "Own picture: reload"), self._reload_portrait)
         menu.addSeparator()
-        menu.addAction("Настройки…", self._open_settings)
-        menu.addAction("Мои названия…", lambda: AliasDialog(self.aliases).exec())
-        menu.addAction("Напоминания и задачи…", self._open_reminders)
-        menu.addAction("Память…", self._open_memory)
-        menu.addAction("Подключения…", self._open_connections)
-        menu.addAction("Что она умеет…", self._show_help)
-        extra = menu.addMenu("Дополнительно")
-        voice_menu = extra.addMenu("Голос")
+        menu.addAction(T("Настройки…", "Settings…"), self._open_settings)
+        menu.addAction(T("Мои названия…", "My names…"), lambda: AliasDialog(self.aliases).exec())
+        menu.addAction(T("Напоминания и задачи…", "Reminders and tasks…"), self._open_reminders)
+        menu.addAction(T("Память…", "Memory…"), self._open_memory)
+        menu.addAction(T("Подключения…", "Connections…"), self._open_connections)
+        menu.addAction(T("Что она умеет…", "What she can do…"), self._show_help)
+        extra = menu.addMenu(T("Дополнительно", "More"))
+        voice_menu = extra.addMenu(T("Голос", "Voice"))
         voice_group = QActionGroup(voice_menu)
         self.voice_actions = {}
-        for key, label in (("xtts", "XTTS-v2: живой голос дрона"), ("rvc", "RVC: голос дрона, быстрее"), ("piper", "Обычный (Piper): мгновенно")):
+        for key, label in (("xtts", T("XTTS-v2: живой голос дрона", "XTTS-v2: lively drone voice (Russian only)")), ("rvc", T("RVC: голос дрона, быстрее", "RVC: drone voice, faster")), ("piper", T("Обычный (Piper): мгновенно", "Plain (Piper): instant"))):
             action = voice_menu.addAction(label, lambda k=key: self._set_voice(k))
             action.setCheckable(True)
             action.setChecked(self.settings.voice.backend == key)
             voice_group.addAction(action)
             self.voice_actions[key] = action
-        self.quiet_action = extra.addAction("Тихий режим (отвечать только текстом)", self._toggle_quiet)
+        self.quiet_action = extra.addAction(T("Тихий режим (отвечать только текстом)", "Quiet mode (text answers only)"), self._toggle_quiet)
         self.quiet_action.setCheckable(True)
         self.quiet_action.setChecked(self.settings.voice.quiet)
-        extra.addAction("Подобрать имя по голосу…", self._calibrate_name)
-        extra.addAction("Проверка готовности…", self._selfcheck)
-        self.power_action = extra.addAction("Экономить батарею", self._toggle_power_saver)
+        extra.addAction(T("Подобрать имя по голосу…", "Tune her name to my voice…"), self._calibrate_name)
+        extra.addAction(T("Проверка готовности…", "Readiness check…"), self._selfcheck)
+        self.power_action = extra.addAction(T("Экономить батарею", "Save battery"), self._toggle_power_saver)
         self.power_action.setCheckable(True)
         self.power_action.setChecked(self.settings.power.saver)
-        self.diag_action = extra.addAction("Проверка слуха (ничего не выполнять)", self._toggle_diagnostic)
+        self.diag_action = extra.addAction(T("Проверка слуха (ничего не выполнять)", "Hearing check (run nothing)"), self._toggle_diagnostic)
         self.diag_action.setCheckable(True)
         self.diag_action.setChecked(self.settings.stt.diagnostic)
         menu.addSeparator()
-        menu.addAction(f"О программе {PRODUCT}…", self._about)
-        menu.addAction("Выход", self.quit)
+        menu.addAction(T(f"О программе {PRODUCT}…", f"About {PRODUCT}…"), self._about)
+        menu.addAction(T("Выход", "Quit"), self.quit)
         self.menu = menu
 
     # --------------------------------------------------- characters, icon, about
@@ -525,20 +603,20 @@ class NoriApp:
         menu.clear()
         group = QActionGroup(menu)
         for c in ROSTER:
-            action = menu.addAction(c.name if c.selectable else f"{c.name} (аватар не готов)",
+            action = menu.addAction(c.display_name if c.selectable else T(f"{c.name} (аватар не готов)", f"{c.display_name} (avatar not ready)"),
                                     lambda i=c.id: self._switch_drone(i))
             action.setCheckable(True)
             action.setChecked(c.id == self.assistant.character.id)
             action.setEnabled(c.selectable)
             group.addAction(action)
         menu.addSeparator()
-        menu.addAction("Экран выбора…", lambda: self._show_intro(skip_title=True))
-        menu.addAction("Заставка целиком", lambda: self._show_intro(skip_title=False))
+        menu.addAction(T("Экран выбора…", "Selection screen…"), lambda: self._show_intro(skip_title=True))
+        menu.addAction(T("Заставка целиком", "Full intro"), lambda: self._show_intro(skip_title=False))
         roster = {c.avatar for c in ROSTER if c.avatar}
         others = sorted(p for p in (data_dir() / "avatar").glob("*") if (p / "avatar.json").is_file()
                         and p.suffix not in (".previous", ".importing") and p.name not in roster)
         if others:
-            pictures = menu.addMenu("Другая модель")
+            pictures = menu.addMenu(T("Другая модель", "Other model"))
             for folder in others:
                 try:
                     title = json.loads((folder / "avatar.json").read_text(encoding="utf-8")).get("name") or folder.name
@@ -580,6 +658,8 @@ class NoriApp:
         self.avatar.setWindowIcon(icon)
         self._move_to_anchor(anchor)
         self.bubble.reposition(self.avatar.frameGeometry())
+        if getattr(self, "player", None) is not None and self.player.isVisible():
+            self.player.follow_avatar()
         if announce:
             self._on_bubble(f"Теперь это {name}.", "status")
 
@@ -616,7 +696,7 @@ class NoriApp:
 
         character = self._apply_drone(character_id)
         self._end_intro()
-        self._on_bubble(self.assistant.reactions.switch_line() or character.line("greeting", "Привет!"), "status")
+        self._on_bubble(self.assistant.hidden.switch_line().text or character.line("greeting", "Привет!"), "status")
 
     def _apply_drone(self, character_id: str, load_avatar: bool = True):
         """One place for a change of drone (intro, menu, voice): her avatar and motion, the name she answers to,
@@ -633,8 +713,10 @@ class NoriApp:
         if self.assistant.character.id != character.id:
             self.assistant.set_character(character)
         self.ai.persona = character.persona()
-        self.bubble.name = character.name
+        self.bubble.name = character.display_name
         self.avatar.set_motion(character.motion)
+        if getattr(self, "player", None) is not None:
+            self.player.set_character(character.id)
         self._follow_voice(character)
         return character
 
@@ -644,11 +726,9 @@ class NoriApp:
         use = getattr(self.speaker, "use_voice", None)
         if use is None:
             return
-        folder = str(MODELS_DIR / "rvc" / character.rvc) if character.rvc else None
-        try:
-            pitch = int(self.settings.voice.rvc_pitch_by_character.get(character.id, character.rvc_pitch))
-        except (TypeError, ValueError, AttributeError):
-            pitch = character.rvc_pitch
+        from .characters import voice_for
+
+        folder, pitch = voice_for(character, self.settings.voice, MODELS_DIR)  # the model of the current language
         ref = MODELS_DIR / "voices" / character.id
         use(folder, pitch, str(ref) if (ref / "ref.wav").is_file() else None)
 
@@ -668,6 +748,17 @@ class NoriApp:
         self.bubble.reposition(self.avatar.frameGeometry())
 
     def _about(self) -> None:
+        if i18n.en():
+            QMessageBox.about(
+                None, f"About {PRODUCT}",
+                f"<h3>{PRODUCT} {__version__}</h3><p>A local voice assistant for Windows.</p>"
+                f"<p>Answers to “{self.assistant.character.call_name}”. Speech is recognised and spoken on this computer; "
+                f"no sound is written to disk or sent anywhere.</p>"
+                f"<p>Data folder: {data_dir()}</p>"
+                f"<p>Character art: <b>MegBanned</b> (instagram.com/megbanned), used with the artist's permission.<br>"
+                f"Murder Drones © Glitch Productions; DroneDesk is a fan project.</p>"
+                f"<p style='color:gray'>Voices: fan-made RVC models, authors not stated (see THIRD_PARTY_NOTICES.md).</p>")
+            return
         QMessageBox.about(
             None, f"О программе {PRODUCT}",
             f"<h3>{PRODUCT} {__version__}</h3><p>{TAGLINE}.</p>"
@@ -679,7 +770,7 @@ class NoriApp:
             f"<p style='color:gray'>Голос: фан-модель RVC, автор не указан (см. THIRD_PARTY_NOTICES.md).</p>")
 
     def _type_command(self) -> None:
-        text, ok = QInputDialog.getText(None, PRODUCT, "Команда или вопрос:")
+        text, ok = QInputDialog.getText(None, PRODUCT, T("Команда или вопрос:", "A command or a question:"))
         if ok and text.strip():
             self.assistant.awake_until = self.assistant.clock() + self.settings.wake.listen_window_s
             self.assistant.submit(text.strip())
@@ -803,6 +894,28 @@ class NoriApp:
         self.avatar.setWindowFlag(Qt.WindowStaysOnTopHint, self.settings.ui.always_on_top)
         self.avatar.show()
 
+    def _apply_language(self) -> None:
+        """The language or the clock changed in the settings: everything follows now, without a restart. Commands and
+        her lines at once; the menu is rebuilt; the voice (Piper base + the drone's model of that language) and the
+        recogniser reload in the background, and nothing is said until the new voice is ready."""
+        i18n.set_language(self.settings.ui.language, self.settings.ui.clock_format)
+        character = self.assistant.character
+        self.assistant.reactions.set_character(character, force=True)
+        self.ai.persona = character.persona()
+        self.bubble.name = character.display_name
+        self._build_menu()
+        self.tray.setContextMenu(self.menu)
+        if self.listener is not None and hasattr(self.listener, "set_language"):
+            self.listener.set_language()
+
+        def voice() -> None:
+            switch = getattr(self.speaker, "set_language", None)
+            if switch is not None:
+                switch()
+            self._follow_voice(character)
+
+        threading.Thread(target=voice, name="nori-language", daemon=True).start()
+
     def _open_settings(self) -> None:
         try:
             mics = input_devices()
@@ -818,11 +931,13 @@ class NoriApp:
             return status
 
         dialog = SettingsDialog(self.settings, mics, voice_status, check_ai)
+        language_before = (self.settings.ui.language, self.settings.ui.clock_format)
         if dialog.exec():
             dialog.apply()
             self.avatar.set_animation(self.settings.ui.animation)
             self.avatar.setWindowFlag(Qt.WindowStaysOnTopHint, self.settings.ui.always_on_top)
             self.avatar.show()
+            self._apply_media_settings()
             try:
                 set_autostart(self.settings.start_with_windows)
             except OSError:
@@ -834,6 +949,8 @@ class NoriApp:
                 self.schedule.set_external([])
             self.power_action.setChecked(self.settings.power.saver)
             self._check_power()  # a new threshold may apply at once
+            if (self.settings.ui.language, self.settings.ui.clock_format) != language_before:
+                self._apply_language()
             self._on_bubble("Настройки сохранены.", "success")
 
     # ------------------------------------------------------------- quit
@@ -916,6 +1033,8 @@ class NoriApp:
         self.speaker.close()
         self.hotkey.stop()
         self.reminder_card.hide()
+        if self.player is not None:
+            self.player.close_player()
         try:
             self.productivity.store.close()
         except Exception:  # noqa: BLE001

@@ -37,6 +37,7 @@ from PySide6.QtWidgets import QWidget
 
 from ..assistant import State
 from ..avatar.rig import Rig
+from ..i18n import T
 from ..characters import Motion
 from .uistate import UiState, asleep, to_ui
 
@@ -163,7 +164,8 @@ class Avatar(QWidget):
         self._mood_eyes: tuple[str, float] = ("", 0.0)  # (eye set, until): her mood after a reply (reactions.py)
         self._state_entered = _now()  # any change of assistant state (EXECUTING is not a UI state)
         self.setFixedSize(size, int(size * ASPECT))
-        self.setToolTip("DroneDesk: клик переключает «слушаю команду» и «жду имя», правая кнопка: меню")
+        self.setToolTip(T("DroneDesk: клик переключает «слушаю команду» и «жду имя», правая кнопка: меню",
+                          "DroneDesk: a click switches between “listening for a command” and “waiting for my name”; right-click: menu"))
         self.state = State.SLEEPING
         self.ui_state = UiState.IDLE
         self.color = QColor(COLORS[UiState.IDLE])
@@ -181,6 +183,9 @@ class Avatar(QWidget):
         self._react: tuple[str, float, float] = ("", 0.0, 0.0)  # (kind, started, length): a short move for an event
         self._clicks: list[float] = []
         self._next_act = _now() + 30.0
+        self.music_on = False  # the media player plays (nori/ui/player.py): she listens along
+        self.music_intensity = 0.5
+        self._music_pulse = 0.0
         self.timer_text = ""  # the nearest timer's countdown ("4:12"), shown on a small chip in the corner
         self._portraits: dict[UiState | None, QPixmap] = {}
         self.load_portraits(portrait_dir)
@@ -381,6 +386,8 @@ class Avatar(QWidget):
             fps = 4
         elif self.ui_state is UiState.IDLE:
             fps = 4 if self.saving_power else {"enhanced": 15, "full": 10}.get(self.animation, 5)
+            if getattr(self, "music_on", False) and not self.saving_power and self.animation != "reduced":
+                fps = 24  # a nod on the beat needs more than 10 frames a second
         else:
             fps = 15 if self.animation == "reduced" else 30
         self._timer.start(int(1000 / fps))
@@ -588,7 +595,24 @@ class Avatar(QWidget):
         rdx, rdy = self._react_move(m, damp)
         dx, dy = dx + rdx, dy + rdy
         tilt = math.sin(now * 0.55) * m.tilt if self.animation == "enhanced" and self.ui_state is UiState.IDLE else 0.0
+        if self.music_on and self.ui_state is UiState.IDLE:
+            # She listens along: a nod on each beat of the local file (or a slow sway for an external player, whose
+            # audio is never captured), in her own temperament (her hop and tilt), scaled by the intensity setting.
+            k = self.music_intensity * damp
+            nod = self._music_pulse
+            sway = math.sin(now * 2.1)
+            dy += -nod * 5.0 * m.hop * k + (abs(sway) * -1.5 * k if nod == 0 else 0.0)
+            dx += sway * 1.6 * m.tilt * k
+            tilt += sway * 2.2 * max(0.4, m.tilt) * k + nod * 1.2 * k
         return dx, dy, tilt
+
+    def set_music(self, on: bool, pulse: float) -> None:
+        """The player says music plays (and the beat pulse of a local file, 0..1). Called ~12 times a second."""
+        changed = on != self.music_on
+        self.music_on = on
+        self._music_pulse = pulse if on else 0.0
+        if changed:
+            self._apply_rate()
 
     def _scaled(self, file: str, factor: float) -> QPixmap:
         """A layer picture scaled once to its on-screen size (crisp, no per-frame resampling)."""

@@ -27,7 +27,7 @@ def repair_paths(settings: "Settings", exists=os.path.exists) -> list[str]:
     computer along with its data) pointed at models that are not there any more. A path that is gone, while the same
     model sits where this installation keeps it, is taken from there. Returns what was changed."""
     changed: list[str] = []
-    for section, names in (("voice", ("model_path", "rvc_python", "xtts_python", "xtts_model_dir")), ("stt", ("model_path", "qwen_model_path", "english_model_path"))):
+    for section, names in (("voice", ("model_path", "model_path_en", "rvc_python", "xtts_python", "xtts_model_dir")), ("stt", ("model_path", "qwen_model_path", "english_model_path"))):
         current, fresh = getattr(settings, section), type(getattr(settings, section))()
         for name in names:
             stored, default = getattr(current, name), getattr(fresh, name)
@@ -49,6 +49,8 @@ def data_dir() -> Path:
 class VoiceConfig:
     backend: str = "piper"  # "piper" | "rvc" (Piper re-voiced) | "xtts" (XTTS-v2); there is deliberately no "auto"
     model_path: str = str(MODELS_DIR / "piper" / "ru_RU-dmitri-medium.onnx")
+    # The base voice in English (ui.language = "en"): under the drones' English RVC models (models/rvc/en/<id>).
+    model_path_en: str = str(MODELS_DIR / "piper" / "en_US-amy-low.onnx")
     language: str = "ru_RU"
     speed: float = 1.0  # 1.0 = model default; >1 faster (maps to Piper length_scale = 1/speed)
     volume: float = 1.0  # 0..1, applied to samples before playback
@@ -58,15 +60,16 @@ class VoiceConfig:
     rvc_model_dir: str = str(MODELS_DIR / "rvc" / "uzi")  # holds the .pth and .index of the character voice
     rvc_python: str = str(APP_DIR / ".venv-rvc" / "Scripts" / "python.exe")  # the environment with torch
     rvc_pitch: int = 3  # semitones up from the base voice (a male base voice -> Uzi measured at ~233 Hz)
-    rvc_threads: int = 6
+    rvc_threads: int = 3  # this laptop has 4 physical cores: the voice, the recogniser and the language model must not all take every one
     # backend "xtts": XTTS-v2 speaks in the drone's voice (models/voices/<id>/ref.wav). Its own environment, like RVC's.
     xtts_python: str = str(APP_DIR / ".venv-xtts" / "Scripts" / "python.exe")
     xtts_model_dir: str = str(MODELS_DIR / "xtts")
-    xtts_threads: int = 6
+    xtts_threads: int = 3  # was 6 on 4 cores: while she spoke, a phrase once took 41 s to recognise
     xtts_temperature: float = 0.65
     # The model and pitch follow the active character (nori/characters.py); this table only overrides her pitch,
     # {"v": 5}: semitones, for tuning by ear without touching the code.
     rvc_pitch_by_character: dict = field(default_factory=dict)
+    rvc_pitch_by_character_en: dict = field(default_factory=dict)  # the same for the English models
 
 
 @dataclass
@@ -77,6 +80,7 @@ class SttConfig:
     # Tell the model which words to expect (speech/qwen_asr.py). Off: measured on natural voices it helps little (commands 95 ->
     # 98 of 105, names 20 -> 21 of 30) and costs almost a second on every phrase. Try it if she mishears your commands.
     qwen_hint: bool = False
+    qwen_threads: int = 3  # ONNX Runtime threads of the recogniser: three of the four physical cores, one stays for the interface
     model_path: str = str(MODELS_DIR / "gigaam-ml")
     input_device: str | None = None  # None = Windows default microphone
     sensitivity: int = 85  # 0..100; lower ignores quiet background sound
@@ -151,6 +155,7 @@ class AiConfig:
     backend: str = "ollama"
     url: str = "http://127.0.0.1:11434"
     model: str = "granite4.1:3b"
+    threads: int = 3  # Ollama num_thread; 0 = let Ollama decide (it takes every physical core and fights the voice)
     max_tokens: int = 90  # a voice answer longer than two sentences is a monologue (and takes long to voice)
     remember_chat: bool = True  # the last exchanges with the model stay in chat.json between runs
     timeout_s: float = 90.0
@@ -169,7 +174,39 @@ class UiConfig:
     easter_eggs: bool = True  # small surprises in her own manner (nori/eggs.py)
     idle_remarks: bool = True  # now and then (15-30 min, in a quiet stretch) one line of her own in the bubble
     idle_voice: bool = False  # ...and said aloud, not only shown (off: a remark nobody asked for should not talk over anything)
+    egg_mode: str = "full"  # "full" | "minimal": minimal = hidden lines only as answers to a direct phrase, nothing unasked
+    night_quiet: bool = True  # 23:00-05:00 (local time): no remarks unasked, answers without her extra words
+    usage_stats: bool = False  # count what SHE opens (names and numbers only, data folder) and tell it once a week
     intro_seen: bool = False  # the startup intro and drone selection run once; the tray reopens them
+    language: str = "ru"  # "ru" | "en": commands, her lines, the voice, the interface (nori/i18n.py)
+    clock_format: str = "auto"  # "auto" (24 h in Russian, 12 h in English) | "24h" | "12h"
+
+
+@dataclass
+class MediaConfig:
+    """The compact media player (nori/ui/player.py)."""
+    enabled: bool = True
+    folders: list = field(default_factory=list)  # the user's music/video folders; [] = Music, Videos and <data>/Media
+    include_video: bool = True
+    mode: str = "mini"  # "mini" | "expanded" | "video" | "collapsed" | "hidden"
+    placement: str = "follow"  # "follow" (left of the avatar) | "manual" (where the user dragged it)
+    x: int | None = None
+    y: int | None = None
+    always_on_top: bool = False  # a desktop widget by default, not over every window
+    auto_hide: bool = False  # collapse to the small button after a while without the mouse
+    auto_hide_s: int = 10
+    volume: int = 70  # the player's own volume 0..100 (never the Windows volume)
+    shuffle: bool = False
+    repeat: str = "off"  # "off" | "all" | "one"
+    resume: bool = True  # remember the track and position between runs
+    source: str = "auto"  # "auto" | "local" | "yandex" | "spotify" | "browser": what the player shows and controls
+    show_external: bool = True  # show Yandex Music / Spotify / browsers through Windows media sessions
+    duck: bool = True  # lower the player's own volume while the drone speaks
+    duck_level: int = 30  # percent of the volume kept while she speaks
+    duck_external: bool = False  # also lower the external app's own mixer slider (never the master volume)
+    dance: bool = True  # the avatar listens to the music (gentle moves of her own pictures)
+    dance_intensity: int = 50  # 0..100
+    nori_accent: str = "#6fd0ff"
 
 
 @dataclass
@@ -182,6 +219,7 @@ class Settings:
     power: PowerConfig = field(default_factory=PowerConfig)
     calendar: CalendarConfig = field(default_factory=CalendarConfig)
     productivity: ProductivityConfig = field(default_factory=ProductivityConfig)
+    media: MediaConfig = field(default_factory=MediaConfig)
     memory_enabled: bool = True
     start_with_windows: bool = False
     version: int = 1
@@ -236,6 +274,7 @@ class Settings:
             power=section(PowerConfig, "power"),
             calendar=section(CalendarConfig, "calendar"),
             productivity=section(ProductivityConfig, "productivity"),
+            media=section(MediaConfig, "media"),
             **top,
         )
         repair_paths(settings)

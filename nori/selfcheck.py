@@ -12,6 +12,7 @@ neural network's port.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +24,13 @@ from .config import MODELS_DIR, Settings, data_dir
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 LABEL = {OK: "OK", WARN: "ВНИМАНИЕ", FAIL: "ОШИБКА"}
+LABEL_EN = {OK: "OK", WARN: "WARNING", FAIL: "ERROR"}
+
+
+def labels() -> dict[str, str]:
+    from . import i18n
+
+    return LABEL_EN if i18n.en() else LABEL
 
 
 @dataclass(frozen=True)
@@ -48,8 +56,10 @@ def _recogniser(settings: Settings) -> Check:
 def _voice(settings: Settings, character) -> Check:
     from .speech.tts import VoiceError, check_voice
 
+    from .characters import voice_for
+
     rvc = character is not None and bool(character.rvc)
-    folder = str(MODELS_DIR / "rvc" / character.rvc) if rvc else None
+    folder = voice_for(character, settings.voice, MODELS_DIR)[0] if rvc else None  # the model of the current language
     try:
         check_voice(settings.voice, folder)
     except VoiceError as error:
@@ -60,13 +70,13 @@ def _voice(settings: Settings, character) -> Check:
     if settings.voice.backend == "xtts":
         ref = MODELS_DIR / "voices" / (character.id if character is not None else "") / "ref.wav"
         if not ref.is_file():
-            return Check("Голос", WARN, f"XTTS-v2: у дрона {character.name if character else 'Нори'} нет образца голоса, говорит базовый голос",
+            return Check("Голос", WARN, f"XTTS-v2: у дрона {character.display_name if character else 'Нори'} нет образца голоса, говорит базовый голос",
                          "scripts\\make_voice_refs.py делает образцы из голосов RVC.")
-        return Check("Голос", OK, f"XTTS-v2, голос дрона {character.name}")
+        return Check("Голос", OK, f"XTTS-v2, голос дрона {character.display_name}")
     if settings.voice.backend == "rvc":
         if rvc:
-            return Check("Голос", OK, f"Piper + голос дрона {character.name} (RVC)")
-        return Check("Голос", OK, f"Piper: у дрона {character.name if character else 'Нори'} своей модели RVC нет, говорит базовый голос")
+            return Check("Голос", OK, f"Piper + голос дрона {character.display_name} (RVC)")
+        return Check("Голос", OK, f"Piper: у дрона {character.display_name if character else 'Нори'} своей модели RVC нет, говорит базовый голос")
     return Check("Голос", OK, "Piper (обычный голос; голоса дронов выключены)")
 
 
@@ -120,8 +130,8 @@ def _character(character, data: Path) -> Check:
     if character is None or not character.avatar:
         return Check("Персонаж", OK, "встроенный портрет")
     if (data / "avatar" / character.avatar / "avatar.json").is_file():
-        return Check("Персонаж", OK, f"{character.name}: картинки на месте")
-    return Check("Персонаж", WARN, f"{character.name}: картинки не импортированы, рисуется запасной портрет",
+        return Check("Персонаж", OK, f"{character.display_name}: картинки на месте")
+    return Check("Персонаж", WARN, f"{character.display_name}: картинки не импортированы, рисуется запасной портрет",
                  "scripts\\import_mini_pack.py <набор .pngRemix>. Сам арт в программу не входит (см. THIRD_PARTY_NOTICES.md).")
 
 
@@ -191,12 +201,99 @@ def run_checks(settings: Settings, *, character=None, devices: Callable[[], list
         _battery(settings, power if power is not None else read_power()),
     ]
     auto = _autostart(settings, autostart)
-    return checks + ([auto] if auto else [])
+    checks = checks + ([auto] if auto else [])
+    from . import i18n
+
+    return [english(c) for c in checks] if i18n.en() else checks
+
+
+# ------------------------------------------------------------------ the same report in English (ui.language = "en")
+
+_NAMES_EN = {"Программа": "Program", "Python": "Python", "Папка данных": "Data folder", "Распознавание речи": "Speech recognition",
+             "Голос": "Voice", "Микрофон": "Microphone", "Память": "Memory", "Нейросеть для разговоров": "Language model",
+             "Персонаж": "Character", "Батарея": "Battery", "Автозапуск": "Start with Windows"}
+_TEXT_EN: tuple[tuple[str, object], ...] = (
+    (r"(.+) работает только в Windows", r"\1 runs on Windows only"), (r"Нужна Windows 10 или 11\.", "Windows 10 or 11 is needed."),
+    (r"Проверено на 3\.12; другая версия может не поставить библиотеки\.", "Tested on 3.12; another version may fail to install the libraries."),
+    (r"Нет права записи: настройки и таймеры сохраняться не будут\.", "No write access: settings and timers won't be saved."),
+    (r"Запустите setup\.bat \(или scripts\\setup_models\.py --stt qwen\)\. Без неё она ничего не слышит\.",
+     r"Run setup.bat (or scripts\\setup_models.py --stt qwen). Without it she hears nothing."),
+    (r"Запустите setup\.bat: он ставит голос Piper\.", "Run setup.bat: it installs the Piper voice."),
+    (r"Выключите «Голос дрона \(преобразование RVC\)» в меню трея: тогда говорит обычный Piper\. "
+     r"Пока голос не загрузился, она отвечает только текстом в пузыре\.",
+     "Switch the voice to Plain (Piper) in the tray menu. Until a voice loads, she answers in the bubble only."),
+    (r"XTTS-v2: у дрона (.+) нет образца голоса, говорит базовый голос", r"XTTS-v2: the drone \1 has no voice sample, the base voice speaks"),
+    (r"scripts\\make_voice_refs\.py делает образцы из голосов RVC\.", r"scripts\\make_voice_refs.py makes samples from the RVC voices."),
+    (r"XTTS-v2, голос дрона (.+)", r"XTTS-v2, the drone voice of \1"),
+    (r"Piper \+ голос дрона (.+) \(RVC\)", r"Piper + the drone voice of \1 (RVC)"),
+    (r"Piper: у дрона (.+) своей модели RVC нет, говорит базовый голос", r"Piper: the drone \1 has no RVC model of her own, the base voice speaks"),
+    (r"Piper \(обычный голос; голоса дронов выключены\)", "Piper (plain voice; drone voices are off)"),
+    (r"не удалось получить список устройств \((.+)\)", r"couldn't list the devices (\1)"),
+    (r"Проверьте звук Windows и перезапустите программу\.", "Check the Windows sound settings and restart the program."),
+    (r"ни одного микрофона не найдено", "no microphone found"),
+    (r"Подключите микрофон и разрешите его классическим приложениям: Параметры Windows → Конфиденциальность → Микрофон\.",
+     "Connect a microphone and allow it for desktop apps: Windows Settings → Privacy → Microphone."),
+    (r"выбранный «(.+)» не найден \(есть: (.+)\)", r"the chosen “\1” wasn't found (available: \2)"),
+    (r"Настройки → Микрофон: выберите другой или «по умолчанию»\.", "Settings → Microphone: choose another one or “Windows default”."),
+    (r"по умолчанию \(устройств: (\d+)\)", r"default (devices: \1)"), (r"(.+) \(устройств: (\d+)\)", r"\1 (devices: \2)"),
+    (r"выключена в настройках \(команды работают без неё\)", "off in the settings (commands work without it)"),
+    (r"Ollama, модель (.+)", r"Ollama, model \1"),
+    (r"Ollama запущена, но модели (.+) нет", r"Ollama is running, but the model \1 is missing"),
+    (r"ollama pull (.+)\. Без неё разговоры не работают, команды работают\.", r"ollama pull \1. Without it there's no conversation; commands work."),
+    (r"Ollama не запущена или не установлена", "Ollama isn't running or isn't installed"),
+    (r"Необязательно: https://ollama\.com/download\. Без неё разговоры не работают, команды работают\.",
+     "Optional: https://ollama.com/download. Without it there's no conversation; commands work."),
+    (r"свободно ([\d.]+) ГБ, для голоса и слуха нужно ещё около (\d+) ГБ", r"\1 GB free; the voice and hearing need about \2 GB more"),
+    (r"Закройте лишние вкладки браузера или выберите в трее Голос: RVC или Обычный: они намного легче\.",
+     "Close extra browser tabs or pick Voice: RVC or Plain in the tray: they are much lighter."),
+    (r"свободно ([\d.]+) ГБ", r"\1 GB free"), (r"встроенный портрет", "built-in portrait"),
+    (r"(.+): картинки на месте", r"\1: pictures in place"),
+    (r"(.+): картинки не импортированы, рисуется запасной портрет", r"\1: pictures not imported, a fallback portrait is drawn"),
+    (r"scripts\\import_mini_pack\.py <набор \.pngRemix>\. Сам арт в программу не входит \(см\. THIRD_PARTY_NOTICES\.md\)\.",
+     r"scripts\\import_mini_pack.py <.pngRemix pack>. The art itself is not part of the program (see THIRD_PARTY_NOTICES.md)."),
+    (r"нет батареи \(или Windows её не показывает\): экономия заряда не нужна", "no battery (or Windows doesn't show it): no saving needed"),
+    (r"(\d+)%, питание от батареи, экономия слуха при (\d+)% и ниже", r"\1%, on battery, hearing saver at \2% and below"),
+    (r"(\d+)%, питание от сети, экономия слуха при (\d+)% и ниже", r"\1%, plugged in, hearing saver at \2% and below"),
+    (r"(\d+)%, питание от батареи, экономия слуха выключена", r"\1%, on battery, hearing saver off"),
+    (r"(\d+)%, питание от сети, экономия слуха выключена", r"\1%, plugged in, hearing saver off"),
+    (r"включён в настройках, но записи в Windows нет", "on in the settings, but Windows has no entry"),
+    (r"Выключите и снова включите в Настройках\.", "Switch it off and on again in the Settings."),
+    (r"запись ведёт в другую папку \(программу переносили\?\)", "the entry points to another folder (was the program moved?)"),
+    (r"Выключите и снова включите «Запускать вместе с Windows» в Настройках\.", "Switch “Start with Windows” off and on again in the Settings."),
+    (r"включён", "on"),
+)
+
+
+def _english_text(text: str) -> str:
+    if not text:
+        return text
+    for pattern, english in _TEXT_EN:
+        if re.fullmatch(pattern, text):
+            return re.sub(pattern, english, text) if isinstance(english, str) else english(text)
+    if any("а" <= ch.lower() <= "я" for ch in text):
+        from .i18n_en import translate_sentence  # an error message of the voice or the recogniser
+
+        out = " ".join(filter(None, (translate_sentence(s) for s in re.split(r"(?<=[.!?])\s+", text))))
+        return out or text
+    return text
+
+
+def english(check: Check) -> Check:
+    """A check worded in English (the probes themselves are the same)."""
+    return Check(_NAMES_EN.get(check.name, check.name), check.status, _english_text(check.detail), _english_text(check.fix))
 
 
 def verdict(checks: list[Check]) -> str:
     fails = [c for c in checks if c.status == FAIL]
     warns = [c for c in checks if c.status == WARN]
+    from . import i18n
+
+    if i18n.en():
+        if fails:
+            return f"Not ready: {', '.join(c.name.lower() for c in fails)}. The rest works."
+        if warns:
+            return f"Ready, with notes: {', '.join(c.name.lower() for c in warns)}."
+        return "All ready."
     if fails:
         return f"Не готово: {', '.join(c.name.lower() for c in fails)}. Остальное работает."
     if warns:
@@ -207,9 +304,11 @@ def verdict(checks: list[Check]) -> str:
 def report(checks: list[Check], redact: bool = True) -> str:
     """Plain text, the same for the console, the window and a message to whoever helps. `redact`: the user's own
     folder name is replaced by "~" (a report is something people send)."""
-    lines = [f"{PRODUCT} {__version__}: проверка готовности"]
+    from . import i18n
+
+    lines = [f"{PRODUCT} {__version__}: " + ("readiness check" if i18n.en() else "проверка готовности")]
     for c in checks:
-        lines.append(f"[{LABEL[c.status]}] {c.name}: {c.detail}")
+        lines.append(f"[{labels()[c.status]}] {c.name}: {c.detail}")
         if c.fix:
             lines.append(f"    → {c.fix}")
     lines.append(verdict(checks))

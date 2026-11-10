@@ -33,6 +33,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QGuiApplication
 from PySide6.QtWidgets import QWidget
 
 from ..avatar.rig import Rig
+from ..i18n import T
 
 log = logging.getLogger("nori.intro")
 
@@ -432,7 +433,7 @@ class Intro(QWidget):
             if not character.selectable:
                 p.setFont(self._font(r.width() * 0.075, 2, cyrillic=True))
                 p.drawText(QRectF(r.left(), r.top() + r.height() * 0.88, r.width(), r.height() * 0.09), Qt.AlignCenter,
-                           "АВАТАР В РАЗРАБОТКЕ")
+                           T("АВАТАР В РАЗРАБОТКЕ", "AVATAR IN THE WORKS"))
             p.restore()
 
         if self._confirm_at is None:
@@ -443,11 +444,11 @@ class Intro(QWidget):
             p.drawRect(button)
             p.setFont(self._font(button.height() * 0.42, 8, cyrillic=True))
             p.setPen(WHITE if ready else QColor(130, 120, 160))
-            p.drawText(button, Qt.AlignCenter, "ПОДТВЕРДИТЬ" if ready else "НЕДОСТУПНО")
+            p.drawText(button, Qt.AlignCenter, T("ПОДТВЕРДИТЬ", "CONFIRM") if ready else T("НЕДОСТУПНО", "UNAVAILABLE"))
             p.setFont(self._font(h * 0.017, 2, cyrillic=True))
             p.setPen(QColor(220, 214, 240, 170))
             p.drawText(QRectF(0, button.bottom() + h * 0.03, w, h * 0.03), Qt.AlignCenter,
-                       "← →  выбрать      Enter  подтвердить      Esc  оставить как есть")
+                       T("← →  выбрать      Enter  подтвердить      Esc  оставить как есть", "← →  choose      Enter  confirm      Esc  keep as is"))
         if self.credit:
             p.setFont(self._font(h * 0.016, 2, cyrillic=True))
             p.setPen(QColor(220, 214, 240, 150))

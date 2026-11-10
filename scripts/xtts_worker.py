@@ -77,7 +77,7 @@ def main() -> int:
         voices[folder] = (gpt, speaker)
         return voices[folder]
 
-    # warm up: the first synthesis is the slow one
+    # (a warm-up synthesis was measured here and removed: first sound 2.27 s with it, 2.11 s without)
     proto_out.write(b"RDY1")
 
     jobs: queue.Queue = queue.Queue()

@@ -2,6 +2,7 @@
 .venv/
 .venv-rvc/
 .venv-xtts/
+.venv-chatterbox/
 __pycache__/
 *.pyc
 .pytest_cache/

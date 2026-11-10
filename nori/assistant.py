@@ -25,6 +25,8 @@ from typing import Any, Callable, Protocol
 
 from .ai import LocalAI, Proposal
 from .calibration import MAX_LEARNED, NameCalibration
+from . import i18n
+from .commands import english
 from .commands.engine import Ask, Call, Compound, Engine, NoMatch, Plan, Reply
 from .commands.repair import repair
 from .commands.normalize import normalize
@@ -33,6 +35,7 @@ from .idle import presence as _presence
 from .productivity.permissions import Permissions
 from .productivity.plan import Executor, PlanError
 from .productivity.plan import check as check_plan
+from .hidden import Beat, Hidden, Usage
 from .reactions import Reactions, classify
 from .tools.base import Registry, Result, Risk
 
@@ -81,8 +84,30 @@ _NEGATION = re.compile(r"\b(?:нет|не|ни|отмена|отмени|сто�
 
 
 def is_yes(norm: str) -> bool:
-    """A clear yes. "да нет", "ага, не надо", "давай потом" start like one and are not; nor is a long sentence that happens to."""
+    """A clear yes. "да нет", "ага, не надо", "давай потом" start like one and are not; nor is a long sentence that happens to.
+    In English: "yes", "sure", "go ahead"; "yes, no", "sure, not now" are not."""
+    if i18n.en():
+        t = english.normalize_en(norm)
+        return bool(english.YES.match(t)) and not _NEGATION_EN.search(t) and len(t.split()) <= 4
     return bool(_YES.match(norm)) and not _NEGATION.search(norm) and len(norm.split()) <= 3
+
+
+_NEGATION_EN = re.compile(r"\b(?:no|not|dont|do not|cancel|stop|later|wait|never)\b")
+
+
+def is_no(norm: str) -> bool:
+    """A no to her question or confirmation ("нет", "не надо"; "no", "cancel", "not now")."""
+    if i18n.en():
+        t = english.normalize_en(norm)
+        return bool(english.NO.match(t))
+    return bool(_NO.match(norm))
+
+
+def is_stop(norm: str) -> bool:
+    """"стоп", "хватит"; "stop", "enough", "be quiet": she stops talking at once."""
+    if i18n.en():
+        return bool(_STOP_WORDS_EN.match(english.normalize_en(norm)))
+    return bool(_STOP_WORDS.match(norm))
 
 
 # The model may open the browser only when the user said so. Anything else it makes of a phrase (the room, a video that is
@@ -93,6 +118,8 @@ _ASKED_FOR_THE_WEB = re.compile(r"\b(?:найди|найти|поищи|ищи|�
 
 
 _STOP_WORDS = re.compile(r"^(стоп|хватит|замолчи|молчи|помолчи|тихо|достаточно)$")
+_STOP_WORDS_EN = re.compile(r"^(stop|enough|shut up|be quiet|quiet|hush|stop talking|that is enough)$")
+_CALL_PREFIX = {"ru": ("эй", "привет", "слушай"), "en": ("hey", "hi", "hello", "ok", "okay", "yo")}
 # Conjunctions, particles and pronouns that stand in front of a verb in ordinary speech ("и открой", "а включи"): a
 # recogniser may well write a name as one of them, but as a way to call her they would wake her in a conversation.
 # Prepositions ("для") are not here: nothing in ordinary speech puts one straight in front of a command.
@@ -100,6 +127,9 @@ _FUNCTION_WORDS = frozenset("и а но да не ну вот так же бы �
                             "я ты он она оно мы они".split())
 # Words that are not commands alone but start one ("открой" + "ютуб"): a name must not be one of them.
 _COMMAND_PROBES = ("ютуб", "телеграм", "музыку", "паузу", "громче", "тише", "скриншот")
+_COMMAND_PROBES_EN = ("youtube", "telegram", "the music", "a screenshot", "louder")
+_FUNCTION_WORDS_EN = frozenset("the a an and but so or if it is to of in on at for me my you your we he she they this that "
+                               "what how why who no yes not do does okay ok well um uh".split())
 
 # Ordinary words both recognisers write for "нори" (measured). They count as her name only in front of a
 # phrase that is a real command, so everyday speech with these words never wakes her (settings files
@@ -112,6 +142,13 @@ _NAME_SHAPED = re.compile(r"н[оуи][а-яё]{0,4}")
 
 VOICE_WAIT_S = 90  # a timer that is due waits this long after the start for the voice to load
 
+HELP_TEXT_EN = (
+    "I can open programs, websites and folders, control music and video, the volume and windows, "
+    "press keys, take screenshots and remember your own names for things. "
+    "I also set timers, reminders and alarms, do sums, tell you the battery level, repeat what I said "
+    "and shut down the computer if you confirm. "
+    "Try, for example: Uzi, open YouTube."
+)
 HELP_TEXT = (
     "Я умею открывать программы, сайты и папки, управлять музыкой и видео, громкостью и окнами, "
     "нажимать клавиши, делать скриншоты и запоминать твои названия. "
@@ -121,7 +158,7 @@ HELP_TEXT = (
 )
 
 
-_ORDINALS = {"первый": 0, "первую": 0, "первое": 0, "первая": 0, "один": 0, "второй": 1, "вторую": 1, "второе": 1, "вторая": 1,
+_ORDINALS = {"first": 0, "second": 1, "third": 2, "fourth": 3, "two": 1, "three": 2, "four": 3, "первый": 0, "первую": 0, "первое": 0, "первая": 0, "один": 0, "второй": 1, "вторую": 1, "второе": 1, "вторая": 1,
              "два": 1, "третий": 2, "третью": 2, "третье": 2, "третья": 2, "три": 2, "четвертый": 3, "четвертую": 3,
              "четвертое": 3, "четыре": 3}
 
@@ -135,7 +172,7 @@ def pick_option(answer: str, options: list[str]) -> int | None:
     for word in said.split():
         if word in _ORDINALS and _ORDINALS[word] < len(options):
             return _ORDINALS[word]
-        if word in ("последний", "последнюю", "последнее", "последняя"):
+        if word in ("последний", "последнюю", "последнее", "последняя", "last"):
             return len(options) - 1
     hits = [i for i, option in enumerate(options) if said and (said in normalize(option) or normalize(option) in said)]
     return hits[0] if len(hits) == 1 else None
@@ -180,6 +217,8 @@ class Assistant:
         self._say_first = ""  # what the earlier parts of a compound command answered
         self._job_epoch = 0  # bumped by sleep(): a command begun under an older one is cancelled
         self._running_epoch = 0
+        self._handle_serial = 0  # counts the commands handled: the watchdog names the one it gave up on by this number
+        self._abandoned = -1  # the command the watchdog gave up on: whatever it still returns is never said
         self.entities = entities  # known names and their spellings (entities.py): stage 4 of the pipeline
         self.on_character = None  # set by the application: (character id) -> load her avatar and persona
         self.on_event = None  # set by the application: (kind) -> the character reacts (timer | alarm | charge)
@@ -206,6 +245,11 @@ class Assistant:
         # Her personality at work (reactions.py): her lines, her mood, her pace. Words only, never which command runs.
         self.reactions = Reactions(clock)
         self.reactions.set_character(self.character)
+        # The hidden events (hidden.py): the drones' world, the dialogue chains, the moments the session creates; the one
+        # gate for everything she says unasked. The opt-in count of what she opens is kept only by the real application.
+        from .config import data_dir
+
+        self.hidden = Hidden(settings, self.reactions, clock, usage=Usage(data_dir() / "usage.json" if threaded else None))
         self._last_fact: Result | None = None  # the last command's result as the tool wrote it
         self._last_activity = clock()  # the last phrase heard or answer given: an idle remark waits for a quiet stretch
         self._next_idle = clock() + random.uniform(*IDLE_EVERY_S)
@@ -246,6 +290,7 @@ class Assistant:
     def _speak(self, text: str, append: bool = False, force: bool = False) -> None:
         """Every word NORI says goes through here, so what she said can be recognised if it comes back. In quiet mode
         nothing is said (the bubble has it), unless `force`: a timer or an alarm."""
+        text = i18n.localize(text)  # in English nothing Russian is ever said (i18n.py)
         self._last_spoken = f"{self._last_spoken} {text}".strip() if append else text  # "повтори" repeats it, aloud or not
         if self.settings.voice.quiet and not force:
             return
@@ -370,8 +415,8 @@ class Assistant:
             pass
 
     def _cancelled(self) -> bool:
-        """Was she put to sleep since the command being handled began?"""
-        return self._running_epoch != self._job_epoch
+        """Was she put to sleep since the command being handled began, or did the watchdog give up on it?"""
+        return self._running_epoch != self._job_epoch or self._abandoned == self._handle_serial
 
     def wake_up(self) -> None:
         """Leave sleep without starting to listen for a command (tray: «Проснуться»)."""
@@ -425,7 +470,7 @@ class Assistant:
         self.speaker.stop()
         self._held = None
         self._cancel_ai.set()
-        calibration = NameCalibration(c.name, c.call_name, judge=lambda name: self._strip_wake(name)[0],
+        calibration = NameCalibration(c.display_name, c.call_name, judge=lambda name: self._strip_wake(name)[0],
                                       would_wake=self._would_wake,
                                       would_wake_with=lambda forms, text: self._would_wake(text, tuple(forms)),
                                       rejects=self._unfit_as_name, rounds=rounds)
@@ -471,19 +516,21 @@ class Assistant:
 
         form = normalize(form)
         if not form or len(form.split()) > 2:
-            return "слишком длинное для имени"
+            return i18n.T("слишком длинное для имени", "too long for a name")
         if len(form.replace(" ", "")) < 2:
-            return "одна буква: слишком легко услышать где угодно"
-        if form in _FUNCTION_WORDS:
-            return "слишком обычное слово"
+            return i18n.T("одна буква: слишком легко услышать где угодно", "one letter: too easy to hear anywhere")
+        if form in _FUNCTION_WORDS or (i18n.en() and form in _FUNCTION_WORDS_EN):
+            return i18n.T("слишком обычное слово", "too common a word")
         for other in ROSTER:
             if other.id != self.character.id and form in {normalize(w) for w in (other.name, other.id, *other.wake_words,
-                                                                                  *other.aliases, *other.weak_aliases)}:
-                return f"это имя другого дрона ({other.name})"
-        if _STOP_WORDS.match(form) or self._matches(form):
-            return "это обычная команда"
-        if any(self._runnable(f"{form} {probe}") for probe in _COMMAND_PROBES if not self._runnable(probe)):
-            return "это слово начинает команды («открой», «включи»…)"
+                                                                                  *other.aliases, *other.weak_aliases,
+                                                                                  *other.en_wake_words, *other.en_aliases)}:
+                return i18n.T(f"это имя другого дрона ({other.name})", f"that's another drone's name ({other.display_name})")
+        if is_stop(form) or self._matches(form):
+            return i18n.T("это обычная команда", "that's an ordinary command")
+        probes = _COMMAND_PROBES_EN if i18n.en() else _COMMAND_PROBES
+        if any(self._runnable(f"{form} {probe}") for probe in probes if not self._runnable(probe)):
+            return i18n.T("это слово начинает команды («открой», «включи»…)", "that word starts commands (“open”, “play”…)")
         return ""
 
     def tick(self) -> None:
@@ -519,7 +566,11 @@ class Assistant:
         elif state in (State.THINKING, State.EXECUTING) and now - self._entered > 60:
             log.warning("%s for over 60 s; giving up", state.name)
             self._cancel_ai.set()
+            self._plan_cancel.set()
             self._finish(Result.fail("Команда выполняется слишком долго, остановила."))
+            # The tool may still come back (some are allowed up to 180 s): she has already said it was stopped, so its
+            # late result must not be said as well. Only this command: the ones waiting behind it still run.
+            self._abandoned = self._handle_serial
 
     def _check_timers(self) -> None:
         """A timer, reminder or alarm fell due: say so. Not while the name calibration has the microphone."""
@@ -593,6 +644,7 @@ class Assistant:
             return
         if (self.state is not State.WAITING or self._speech_busy() or self._generating or self.calibration is not None
                 or self._pending_ask is not None or self._pending_confirm is not None or self.power_saver
+                or self.hidden.quiet_now()
                 or now - self._last_activity < IDLE_EVERY_S[0] / 3):
             return
         self._next_idle = now + random.uniform(*IDLE_EVERY_S)
@@ -625,8 +677,11 @@ class Assistant:
     def set_character(self, character) -> None:
         """Another drone is active: her name (and only hers) wakes the assistant from now on, and her personality speaks.
         Nothing of the previous drone's mood or recent lines carries over (reactions.Reactions.set_character)."""
+        previous = self.character.id
         self.character = character
         self.reactions.set_character(character)
+        if previous != character.id:
+            self.hidden.note_switch(previous, character.id)
         self._held = None
 
     def _wake_forms(self, extra_weak: tuple[str, ...] = ()) -> tuple[set[str], set[str]]:
@@ -634,8 +689,13 @@ class Assistant:
         her and never switches her silently (switching is a command: "переключись на Ви")."""
         c = self.character
         extra = self.settings.wake.extra.get(c.id, []) if isinstance(self.settings.wake.extra, dict) else []
-        strong = {normalize(w) for w in (*c.wake_words, *c.aliases, *extra) if normalize(w)}
-        weak = {normalize(w) for w in c.weak_aliases}
+        if i18n.en():  # the recogniser writes English: "Uzi", "N", "Vee", "Jay"
+            english_forms = (*getattr(c, "en_wake_words", ()), *getattr(c, "en_aliases", ()))
+            strong = {normalize(w) for w in (*english_forms, *c.wake_words, *extra) if normalize(w)}
+            weak = {normalize(w) for w in getattr(c, "en_weak_aliases", ())}
+        else:
+            strong = {normalize(w) for w in (*c.wake_words, *c.aliases, *extra) if normalize(w)}
+            weak = {normalize(w) for w in c.weak_aliases}
         learned = self.settings.wake.learned.get(c.id, []) if isinstance(self.settings.wake.learned, dict) else []
         weak |= {normalize(w) for w in (*learned, *extra_weak) if normalize(w)}  # what the calibration heard on the user's voice
         if c.id == "nori":  # the forms measured for "Нори" over the months, and the ones the user typed in settings
@@ -649,7 +709,7 @@ class Assistant:
         words = normalize(text).split()
         if not words:
             return "", ""
-        if words[0] in ("эй", "привет", "слушай") and len(words) > 1:
+        if words[0] in _CALL_PREFIX["en" if i18n.en() else "ru"] and len(words) > 1:
             words = words[1:]
         strong, weak = self._wake_forms(extra_weak)
         if len(words) > 1 and " ".join(words[:2]) in strong:  # "узи дурман, открой ютуб"
@@ -799,7 +859,7 @@ class Assistant:
             # queued and processed after the result, as a second command nobody had given. The one exception is a
             # real command inside a listening window the user opened (a click), spoken while the last one still
             # runs: it is queued and runs after it, in order.
-            if _STOP_WORDS.match(norm) or (strength == "strong" and _STOP_WORDS.match(rest or "")):
+            if is_stop(norm) or (strength == "strong" and is_stop(rest or "")):
                 self.speaker.stop()
                 self._cancel_ai.set()
                 self.awake_until = self.clock() + self.settings.wake.listen_window_s
@@ -813,6 +873,8 @@ class Assistant:
                 self.speaker.stop()
                 self._cancel_ai.set()
 
+        if strength == "strong":
+            self.hidden.note_called()
         if self._pending_confirm or self._pending_ask or self.state is not State.WAITING:
             # She asked a question, or she is explicitly listening (name, hotkey, click).
             command = rest if strength else norm
@@ -872,6 +934,7 @@ class Assistant:
             return
         self._last_submit = (normalize(text), now)
         self._last_activity = now
+        self.hidden.note_phrase()
         self.ui.bubble(text, "heard")
         self._cancel_ai.set()
         if self._threaded:
@@ -900,6 +963,7 @@ class Assistant:
     def _handle(self, text: str, doubtful: dict | None = None) -> None:
         self._cancel_ai = threading.Event()
         self._running_epoch = self._job_epoch
+        self._handle_serial += 1
         norm = normalize(text)
 
         if self.settings.stt.diagnostic and self._pending_confirm is None and self._pending_ask is None:
@@ -911,14 +975,14 @@ class Assistant:
             if is_yes(norm):
                 self._run(call, confirmed=True)
                 return
-            if _NO.match(norm) or _NEGATION.search(norm):
+            if is_no(norm) or (not i18n.en() and _NEGATION.search(norm)):
                 self._finish(Result.done("Хорошо, не делаю."))
                 return
             # Anything else is a new request; the old one is dropped, not executed.
 
         if self._pending_ask is not None and self._pending_ask.resume is not None:
             ask, self._pending_ask = self._pending_ask, None
-            if _NO.match(norm):
+            if is_no(norm):
                 self._finish(Result.done("Хорошо, не делаю."))
                 return
             outcome = ask.resume(text)
@@ -931,7 +995,7 @@ class Assistant:
             log.info("matched -> %s in %.1f ms", type(outcome).__name__, (time.perf_counter() - started) * 1000)
             if isinstance(outcome, NoMatch):
                 # Garbled by a letter or two? A repaired reading counts only if it is a command (commands/repair.py).
-                fixed = repair(text)
+                fixed = None if i18n.en() else repair(text)
                 again = self.engine.match(fixed) if fixed else None
                 if again is not None and isinstance(again, (Call, Ask, Compound)):
                     log.info("a repaired reading matched")
@@ -940,6 +1004,15 @@ class Assistant:
             self._heard = (text, doubtful or {})
             if isinstance(outcome, Call) and outcome.params.get("query"):
                 text, outcome = self._entities_then_respell(text, outcome, doubtful or {})
+            if self.hidden.chain is not None:
+                # Her chain question is open: a command wins and ends it; anything else may be the answer to it.
+                if isinstance(outcome, NoMatch):
+                    beat = self.hidden.chain_reply(norm)
+                    if beat is not None and beat.text:
+                        self._beat(beat)
+                        return
+                else:
+                    self.hidden.end_chain()
 
         if isinstance(outcome, Plan):
             self._run_plan(outcome)
@@ -955,8 +1028,34 @@ class Assistant:
             self._set(State.LISTENING)
         elif isinstance(outcome, Reply):
             self._finish(Result(outcome.ok, outcome.text))
-        elif not self._social(text):
+        elif not self._hidden_answer(text) and not self._social(text):
             self._converse(text)
+
+    def _hidden_answer(self, text: str) -> bool:
+        """A phrase of her world ("что ты думаешь о V?", "ты любишь собак?", "что такое таймер?"): her own line at once,
+        without the language model (hidden.py). False: not one of those."""
+        beat = self.hidden.answer(normalize(text))
+        if beat is None or not beat.text:
+            return False
+        self._beat(beat)
+        return True
+
+    def _beat(self, beat: Beat) -> None:
+        """Say a hidden moment and let her body show it. A chain step asks: she keeps listening for a short while, and
+        nothing waits for the answer (the listening window ends as for any question)."""
+        if beat.question:
+            self._say(beat.text, "reply", own=True)
+            self.awake_until = self.clock() + self.settings.wake.listen_window_s
+            self._set(State.LISTENING)
+        else:
+            self._finish(Result.done(beat.text), tool=None)
+        self._body(beat)
+
+    def _body(self, beat: Beat) -> None:
+        if beat.react:
+            self._event(beat.react)
+        if beat.eyes:
+            self._event(f"eyes:{beat.eyes}")
 
     def _social(self, text: str) -> bool:
         """A short social phrase that is no command ("спасибо", "ты кто?", "мне скучно", "почему не работает?"): her own
@@ -1013,7 +1112,7 @@ class Assistant:
     def _respell(self, text: str, outcome: Call, doubtful: dict) -> tuple[str, Call]:
         """A search query that has English words in it: spell them in Latin, show that, and search for that.
         Anything that goes wrong (no model, no change, another command) leaves the phrase as it was heard."""
-        if self.latinizer is None:
+        if self.latinizer is None or i18n.en():  # English is written in Latin letters already
             return text, outcome
         self._set(State.THINKING)
         fixed = self.latinizer.fix(text, doubtful)
@@ -1181,13 +1280,15 @@ class Assistant:
                 if self.on_character is not None:
                     self.on_character(character.id)  # the application changes the avatar, the persona, the settings
                 self.reactions.feel("switch")
-                first = self.reactions.switch_line()  # her first words as the new drone (about the one she replaced, now and then)
+                beat = self.hidden.switch_line()  # her first words: about the drone she replaced, the many switches, coming back
+                first = beat.text
                 if not first:
                     from .eggs import egg_line
 
                     arrive = egg_line(character.id, "arrive") if self.settings.ui.easter_eggs else ""
                     first = f"{character.line('greeting', f'Теперь я {character.name}.')} {arrive}".strip()
                 self._finish(Result.done(first), tool=None)
+                self._body(beat)
             return
         if tool == "assistant.stop":
             self.speaker.stop()
@@ -1199,7 +1300,7 @@ class Assistant:
             self.ui.bubble("Сплю. Нажми горячую клавишу или кликни, чтобы разбудить.", "status")
             self.sleep()
         elif tool == "assistant.help":
-            self._finish(Result.done(HELP_TEXT))
+            self._finish(Result.done(HELP_TEXT_EN if i18n.en() else HELP_TEXT))
         elif tool == "assistant.repeat":
             self._finish(Result.done(self._last_spoken) if self._last_spoken else Result.fail("Мне пока нечего повторить."))
         elif tool == "assistant.easter":
@@ -1271,7 +1372,8 @@ class Assistant:
         self.ai.extra_tools = routing.tools_for(text, self.registry)
         services = getattr(self.registry, "services", None)
         relevant = services.memory.relevant(text) if services is not None else []
-        self.ai.memory_note = ("Сохранено пользователем: " + "; ".join(relevant) + ".") if relevant else ""
+        saved = "Saved by the user: " if i18n.en() else "Сохранено пользователем: "
+        self.ai.memory_note = (saved + "; ".join(relevant) + ".") if relevant else ""
         self._generating = True
         try:
             answer = self.ai.ask(text, on_sentence, self._cancel_ai)
@@ -1304,10 +1406,13 @@ class Assistant:
 
     # ============================================================ speech out
 
-    def _say(self, text: str, kind: str) -> None:
+    def _say(self, text: str, kind: str, own: bool = False) -> None:
+        """`own`: the text is her own line (her library), already in her grammar; otherwise it is the tools' or the
+        engine's wording, which speaks of the assistant as a she, and N turns it into a he."""
         if self._cancelled():
             return
-        text = self.reactions.own_grammar(text)
+        if not own:
+            text = self.reactions.own_grammar(text)
         self.ui.bubble(text, kind)
         self._speak(text)
         self._show_mood()
@@ -1320,13 +1425,22 @@ class Assistant:
         self._last_activity = self.clock()
         if tool is not None:
             self._last_fact = result  # what the tool itself said: "почему не работает?" explains this, not her remark
+        # N is a he, and the tools speak of the assistant as a she ("Не нашла."): only THEIR words are turned, never her
+        # own lines, which are written in her grammar already ("она сказала" in N's line about V stays as it is).
+        grammar = self.reactions.own_grammar
         if tool is not None and self.reactions.profile is not None:
-            framed = self.reactions.present(tool, params or {}, result.ok, result.say)
+            raw = result.say
+            framed = self.reactions.present(tool, params or {}, result.ok, raw)
+            if tool:  # a command ran: the session's moments (hidden.py), at most one remark, the fact kept
+                framed = self.hidden.after(tool, params or {}, result.ok, raw, framed)
+            if raw and raw in framed:
+                framed = framed.replace(raw, grammar(raw), 1)
             result = Result(result.ok, framed, result.detail)
+        elif tool is not None:
+            result = Result(result.ok, grammar(result.say), result.detail)
         if self._say_first:
             first, self._say_first = self._say_first, ""
-            result = Result(result.ok, f"{first} {result.say}", result.detail)
-        result = Result(result.ok, self.reactions.own_grammar(result.say), result.detail)
+            result = Result(result.ok, f"{grammar(first)} {result.say}", result.detail)
         self.last_result = result
         self._show_mood()
         shown = result.say

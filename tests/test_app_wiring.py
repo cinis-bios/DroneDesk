@@ -102,10 +102,17 @@ def nori(tmp_path, monkeypatch):
     settings = module.Settings()
     settings.ui.intro_seen = True
     settings.ui.character = "uzi"
+    settings.media.folders = [str(tmp_path / "Media")]  # never the user's own folders
+    settings.media.show_external = False  # nor the Windows media sessions of this computer
     settings.save()
+    import nori.tools.media as media_tools
+
+    monkeypatch.setattr(media_tools, "PLAYER", None)  # restored after the test: no player outlives its app
     app = QApplication.instance() or QApplication([])
     n = module.NoriApp(app)
     yield n
+    if n.player is not None:
+        n.player.close_player()
     n.tick.stop()
     n.power_timer.stop()
     n.show_server.close()
@@ -271,3 +278,113 @@ def test_a_command_goes_all_the_way_through(nori):
     while not nori.knowledge.find_notes() and time.time() < deadline:
         pump()
     assert nori.knowledge.find_notes() == ["купить молоко"]
+
+
+def test_the_language_switches_without_a_restart(nori):
+    """Settings -> Language: English. The menu, her name, her lines, the voice (her English model) and the help follow at
+    once; back to Russian restores all of it."""
+    from nori import i18n
+    from nori.config import MODELS_DIR
+    from nori.ui.help_dialog import HelpDialog
+
+    nori.settings.ui.language = "en"
+    nori._apply_language()
+    for _ in range(100):  # the voice follows on a thread
+        pump(0.02)
+        if nori.speaker.voices and nori.speaker.voices[-1][0] and "en" in nori.speaker.voices[-1][0]:
+            break
+    assert i18n.en()
+    titles = [a.text() for a in walk(nori.menu)]
+    for wanted in ("Settings…", "What she can do…", "Quiet mode (text answers only)", "Quit", "Drone"):
+        assert wanted in titles, wanted
+    assert not any(any("а" <= ch <= "я" for ch in t.lower()) for t in titles if t), titles
+    assert nori.speaker.voices[-1][:2] == (str(MODELS_DIR / "rvc" / "en" / "uzi"), 1)
+    assert nori.bubble.name == "Uzi"
+    assert nori.assistant.reactions.lines.get("success")[0].isascii()
+    assert "Uzi Doorman" in nori.ai.persona
+    help_window = HelpDialog()
+    assert help_window.windowTitle() == "What she can do"
+    nori._on_bubble("Настройки сохранены.", "success")
+    assert nori.bubble.text == "Settings saved."
+
+    nori.settings.ui.language = "ru"
+    nori._apply_language()
+    for _ in range(100):
+        pump(0.02)
+        if nori.speaker.voices[-1][0] and "en" not in nori.speaker.voices[-1][0].split(os.sep):
+            break
+    assert not i18n.en()
+    assert "Настройки…" in [a.text() for a in walk(nori.menu)]
+    assert nori.speaker.voices[-1][:2] == (str(MODELS_DIR / "rvc" / "uzi"), 3)
+    assert nori.bubble.name == "Узи"
+
+
+def _texts(widget):
+    """Every text a person can read in a window: titles, labels, buttons, boxes, tabs, list items, tool tips."""
+    from PySide6.QtWidgets import (QAbstractButton, QComboBox, QGroupBox, QLabel, QLineEdit, QListWidget, QTabWidget,
+                                   QTableWidget, QWidget)
+
+    out = [widget.windowTitle(), widget.toolTip()]
+    for w in widget.findChildren(QWidget):
+        out.append(w.toolTip())
+        if isinstance(w, (QLabel, QAbstractButton)):
+            out.append(w.text())
+        if isinstance(w, QGroupBox):
+            out.append(w.title())
+        if isinstance(w, QLineEdit):
+            out.append(w.placeholderText())
+        if isinstance(w, QComboBox):
+            out += [w.itemText(i) for i in range(w.count()) if w.itemText(i) != "Русский"]
+        if isinstance(w, QTabWidget):
+            out += [w.tabText(i) for i in range(w.count())]
+        if isinstance(w, QListWidget):
+            out += [w.item(i).text() for i in range(w.count())]
+        if isinstance(w, QTableWidget):
+            out += [w.horizontalHeaderItem(i).text() for i in range(w.columnCount()) if w.horizontalHeaderItem(i)]
+    return [t for t in out if t]
+
+
+def _russian(texts):
+    return [t for t in texts if any("а" <= ch <= "я" or ch == "ё" for ch in t.lower())]
+
+
+def test_every_window_is_english_in_english(nori, tmp_path, monkeypatch):
+    """Settings -> English: every window a person can open reads in English (her own data, like a reminder's words, may
+    be in any language; there is none here)."""
+    from nori import i18n
+    from nori.power import Power
+    from nori.selfcheck import run_checks
+    from nori.ui.calibration_dialog import NameCalibrationDialog
+    from nori.ui.dialogs import AliasDialog, SettingsDialog
+    from nori.ui.help_dialog import HelpDialog
+    from nori.ui.productivity_panels import ConnectionsPanel, MemoryPanel, RemindersPanel
+    from nori.ui.selfcheck_dialog import SelfCheckDialog
+
+    nori.settings.ui.language = "en"
+    nori._apply_language()
+    pump(0.2)
+    assert i18n.en()
+    windows = {
+        "settings": SettingsDialog(nori.settings, ["USB mic"], "ok", lambda _m: "ready"),
+        "help": HelpDialog(),
+        "names": AliasDialog(nori.aliases),
+        "readiness": SelfCheckDialog(lambda: run_checks(nori.settings, character=nori.assistant.character,
+                                                        devices=lambda: ["USB mic"], ai_status=lambda: "unavailable",
+                                                        power=Power(15, True), autostart=lambda: None,
+                                                        available_gb=lambda: 1.0)),
+        "reminders": RemindersPanel(nori.productivity.reminders, nori.knowledge),
+        "memory": MemoryPanel(nori.productivity.memory, nori.knowledge, nori.settings, nori.settings.save, lambda: tmp_path),
+        "connections": ConnectionsPanel(nori.productivity.connectors, nori.productivity.auth, nori.settings,
+                                        nori.settings.save, "UTC"),
+        "calibration": NameCalibrationDialog(nori.assistant, nori.settings),
+    }
+    for name, window in windows.items():
+        assert _russian(_texts(window)) == [], (name, _russian(_texts(window)))
+    assert windows["calibration"].prompt.text() == "“Uzi, what time is it”"
+    nori.reminder_card.push(1, "call mom")
+    assert _russian(_texts(nori.reminder_card)) == []
+    shown = {}
+    monkeypatch.setattr("nori.app.QMessageBox.about", lambda _p, title, text: shown.update(title=title, text=text))
+    nori._about()
+    assert shown["title"] == "About DroneDesk" and not _russian([shown["text"]])
+    windows["calibration"].reject()

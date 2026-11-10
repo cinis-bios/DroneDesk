@@ -45,6 +45,8 @@ class RvcEngine:
 
         rvc.load_audio = load_audio
         models = os.path.join(folder, "..")
+        if os.path.basename(os.path.normpath(models)) == "en":  # models/rvc/en/<id>: the shared HuBERT and RMVPE are in models/rvc
+            models = os.path.join(models, "..")
         model_file = next(f for f in os.listdir(folder) if f.endswith(".pth"))
         index_file = next((f for f in os.listdir(folder) if f.endswith(".index")), "")
 

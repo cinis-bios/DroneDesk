@@ -53,6 +53,24 @@ SOCIAL: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("greeting", re.compile(r"^(?:привет\w*|здравствуй\w*|здорово|хай|хелло\w*|салют|йо|добр\w+ (?:утро|день|вечер)|"
                             r"доброе утро)\b|^(?:как дела|как ты|как поживаешь|как настроение)(?: (?:у тебя|сегодня|там))?$")),
 )
+SOCIAL_EN: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("frustration", re.compile(r"\b(?:why|how come)\b.*\b(?:not|doesnt|does not|dont|do not|isnt|is not|wont|will not|cant|cannot)\b"
+                               r".*\b(?:work\w*|open\w*|listen\w*|understand\w*|play\w*)|\b(?:still|again|nothing) (?:is )?not working\b|"
+                               r"\bit (?:does not|doesnt) work\b")),
+    ("who", re.compile(r"\b(?:who are you|what are you|what is your name|introduce yourself|whats your name)\b")),
+    ("interesting", re.compile(r"\b(?:tell me|say) (?:something|a fact|an?) ?(?:interesting|fun|funny|cool)?(?: fact)?\b"
+                               r"|\b(?:fun|interesting|random) fact\b")),
+    ("boredom", re.compile(r"\b(?:i am bored|im bored|bored|so boring|entertain me|nothing to do)\b")),
+    ("thanks", re.compile(r"\b(?:thanks|thank you|thank u|thx|cheers|much appreciated)\b")),
+    ("criticism", re.compile(r"\b(?:stupid|dumb|idiot|useless|terrible|awful|bad (?:assistant|bot|job)|you suck|annoying|"
+                             r"slow|lame|worthless|hate you)\b")),
+    ("compliment", re.compile(r"(?<!not )\b(?:good job|well done|great job|nice job|nice work|good girl|good boy|you are (?:the )?best|"
+                              r"you are (?:great|awesome|amazing|cool|smart|cute|wonderful)|awesome|amazing|love you|"
+                              r"you rock|perfect|brilliant)\b")),
+    ("farewell", re.compile(r"^(?:(?:ok|okay) )?(?:goodbye|bye|bye bye|see you|see ya|later|good night|farewell|take care)\b")),
+    ("greeting", re.compile(r"^(?:hi|hello|hey|hiya|howdy|good (?:morning|afternoon|evening)|yo|greetings)\b(?: there)?$|"
+                            r"^(?:how are you|how is it going|how are things|how do you do|whats up|what is up)(?: today)?$")),
+)
 _SOCIAL_MAX_WORDS = 9  # a long sentence that happens to contain "хорошо" is a question for the model, not a compliment
 
 EVENT_OF = {"frustration": "frustration", "who": "greeting", "boredom": "boredom", "thanks": "thanks",
@@ -65,7 +83,13 @@ def classify(norm: str) -> str | None:
     found no command in the phrase, so it can never take a command away."""
     if not norm or len(norm.split()) > _SOCIAL_MAX_WORDS:
         return None
-    for kind, pattern in SOCIAL:
+    from . import i18n
+
+    if i18n.en():
+        from .commands.english import normalize_en
+
+        norm = normalize_en(norm)
+    for kind, pattern in (SOCIAL_EN if i18n.en() else SOCIAL):
         if pattern.search(norm):
             return kind
     return None
@@ -124,14 +148,21 @@ class Reactions:
 
     # -------------------------------------------------------------- who
 
-    def set_character(self, character) -> None:
-        """A new drone: her library, her profile; nothing of the previous one's mood or recent lines carries over."""
-        if character.id == self.character_id:
+    def set_character(self, character, force: bool = False) -> None:
+        """A new drone: her library, her profile; nothing of the previous one's mood or recent lines carries over.
+        `force`: the same drone again, in another language (her library is the other language's)."""
+        if character.id == self.character_id and not force:
+            return
+        if force and character.id == self.character_id:
+            library = getattr(character, "library", None)
+            self.lines = dict(library() if library else getattr(character, "lines", {}) or {})
+            self._recent.clear()
             return
         self.previous_id = self.character_id
         self.character_id = character.id
         self.profile = profile(character.id)
-        self.lines = dict(getattr(character, "lines", {}) or {})
+        library = getattr(character, "library", None)
+        self.lines = dict(library() if library else getattr(character, "lines", {}) or {})
         self.mood = Mood(since=self.clock())
         self._recent.clear()
         self._fail_streak = 0
@@ -139,7 +170,9 @@ class Reactions:
 
     @property
     def male(self) -> bool:
-        return self.profile is not None and self.profile.gender == "m"
+        from . import i18n
+
+        return self.profile is not None and self.profile.gender == "m" and not i18n.en()  # English has no gendered verbs
 
     def own_grammar(self, text: str) -> str:
         return masculine(text) if self.male else text
@@ -161,8 +194,10 @@ class Reactions:
 
     def mood_note(self) -> str:
         """One line for the language model about how she feels right now ("" when neutral)."""
+        from . import i18n
+
         emotion = self.emotion()
-        if self.profile is None or emotion == "neutral":
+        if self.profile is None or emotion == "neutral" or i18n.en():  # the moods are worded in Russian: none in English
             return ""
         how = self.profile.expression(emotion).how
         # No reason and no label: a small model repeats what it is told about itself ("сухо, по пунктам:" leaked once).
@@ -228,20 +263,27 @@ class Reactions:
             return f"{say} {tail}".strip()
         self._fail_streak = 0
         key = (tool, repr(sorted((params or {}).items())))
-        repeated = self._last_call is not None and self._last_call[:2] == key and now - self._last_call[2] <= REPEAT_S
+        repeated = (bool(tool) and self._last_call is not None and self._last_call[:2] == key
+                    and now - self._last_call[2] <= REPEAT_S)
         self._last_call = (*key, now)
         if repeated:
             self.feel("repeat")
             tail = self.pick("repeat")
             return f"{say} {tail}".strip()
         self.feel("success")
+        from . import i18n
+
         label = str((params or {}).get("label", ""))
         if tool in ("apps.open", "web.open", "apps.open_uri", "files.open_folder") and label and say == f"Открываю {label}.":
+            if i18n.en():
+                from .i18n_en import label as english_label
+
+                return self.pick("app_launch", label=english_label(label)) or say
             return self.pick("app_launch", label=label) or say
         if tool == "web.search" and say == "Ищу.":
             return self.pick("web_search", where="") or say
         if tool == "web.youtube" and say == "Ищу на YouTube.":
-            return self.pick("web_search", where=" на YouTube") or say
+            return self.pick("web_search", where=" on YouTube" if i18n.en() else " на YouTube") or say
         if say == "Включаю." and tool in ("web.youtube", "music.play"):
             return self.pick("music") or say
         if say in SUCCESS_GENERIC:
@@ -276,7 +318,7 @@ class Reactions:
         formal = self.profile is not None and self.profile.formal
         tell, attempt = ("Скажите", "Попробуйте") if formal else ("Скажи", "Попробуй")
         if last is not None and not last.ok:
-            fact = f"В прошлый раз не получилось: {last.say}"
+            fact = f"В прошлый раз не получилось: {self.own_grammar(last.say)}"
             if last.detail and len(last.detail) <= 90:
                 fact += f" Причина: {last.detail}."
             return self.lead("frustration", f"{fact} {attempt} сказать по-другому.")

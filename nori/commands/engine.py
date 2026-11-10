@@ -19,6 +19,8 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Protocol
 
+from .. import i18n
+from . import english
 from .intent import simplify
 from .normalize import normalize
 from .outcomes import Ask, Call, Compound, NoMatch, Outcome, Plan, Reply  # noqa: F401 - the outcomes are imported from here everywhere
@@ -95,6 +97,7 @@ class Engine(ProductivityRules, WorkspaceRules):
             ("volume.mute", self._mute),
             ("volume", self._volume),
             ("brightness", self._brightness),
+            ("player", self._player),
             ("media.pause", self._pause),
             ("media.play", self._play),
             ("media.next", self._next),
@@ -127,7 +130,34 @@ class Engine(ProductivityRules, WorkspaceRules):
 
     def understand(self, raw: str) -> str:
         """What the rules actually see after address, politeness and request frames are peeled off."""
+        if i18n.en():
+            return english.to_russian(raw) or english.normalize_en(raw)
         return simplify(raw)
+
+    # ------------------------------------------------------------- English (see commands/english.py)
+
+    _EN_CONNECTOR = re.compile(r"\s+(?:and then|then|and also|and)\s+")
+
+    def _english(self, raw: str) -> Outcome:
+        """An English phrase: rewritten into the Russian command phrase, matched by the rules below. Two commands joined
+        by "and" are rewritten one by one; a phrase no rule claims is no command (the language model answers it)."""
+        ru = english.to_russian(raw)
+        if ru is None:
+            pieces = [p for p in self._EN_CONNECTOR.split(english.normalize_en(raw)) if p.strip()]
+            parts = [english.to_russian(p) for p in pieces] if len(pieces) > 1 else []
+            if not parts or any(p is None for p in parts):
+                return NoMatch(raw)
+            ru = " и ".join(parts)
+        return self._answers_in_english(self._match_russian(ru), raw)
+
+    def _answers_in_english(self, outcome: Outcome, raw: str) -> Outcome:
+        """Her question waits for an answer the Russian rule can read: "five minutes" -> "5 минут", "yes" -> "да"."""
+        if isinstance(outcome, NoMatch):
+            return NoMatch(raw)
+        if isinstance(outcome, Ask) and outcome.resume is not None:
+            resume = outcome.resume
+            return Ask(outcome.question, resume=lambda answer: self._answers_in_english(resume(english.answer_ru(answer)), answer))
+        return outcome
 
     _CONNECTOR = re.compile(r"\s+(?:и потом|а потом|и затем|а затем|потом|затем|а также|и еще|и ещё|и)\s+")
     # tools that are never part of a compound: they need their own confirmation or are not a command in themselves
@@ -137,6 +167,11 @@ class Engine(ProductivityRules, WorkspaceRules):
                        "system.power_cancel", "memory.forget_all", "notes.clear"})
 
     def match(self, raw: str) -> Outcome:
+        if i18n.en():
+            return self._english(raw)
+        return self._match_russian(raw)
+
+    def _match_russian(self, raw: str) -> Outcome:
         text = simplify(raw)
         if not text:
             return NoMatch(raw)
@@ -524,6 +559,50 @@ class Engine(ProductivityRules, WorkspaceRules):
         return None
 
     # ---------------------------------------------------------------- media
+
+    def _player(self, t: str) -> Outcome | None:
+        """The DroneDesk player: its window, the user's own albums, where the music comes from, shuffle and repeat."""
+        verb = r"(?:включи|включить|поставь|запусти|запустить|давай|играй|сыграй)"
+        player = r"(?:плеер\w*|проигрывател\w*|музыкальн\w+ плеер\w*)"
+        if re.fullmatch(rf"(?:покажи|открой|верни|разверни)\s+{player}", t):
+            return Call("player.view", {"mode": "show"}, intent="player.view")
+        if re.fullmatch(rf"(?:скрой|спрячь|убери|закрой)\s+{player}", t):
+            return Call("player.view", {"mode": "hidden"}, intent="player.view")
+        if re.fullmatch(rf"(?:сверни|уменьши)\s+{player}", t):
+            return Call("player.view", {"mode": "collapsed"}, intent="player.view")
+        if re.fullmatch(r"(?:покажи|открой|разверни)\s+(?:плейлист\w*|список\s+(?:песен|треков)|треклист)", t):
+            return Call("player.view", {"mode": "expanded"}, intent="player.view")
+        if re.fullmatch(rf"(?:покажи|открой)\s+видео(?:\s+в\s+{player})?", t):
+            return Call("player.view", {"mode": "video"}, intent="player.view")
+        # "включи первый волюм", "поставь волюм 2", "включи третий том", "включи альбом volume one"
+        from ..media.library import volume_number
+
+        m = re.fullmatch(rf"{verb}\s+(?P<q>.+)", t)
+        if m and volume_number(m.group("q")) is not None and not re.search(r"громк|звук", t):
+            return Call("player.album", {"query": m.group("q")}, intent="player.album")
+        m = re.fullmatch(rf"{verb}\s+(?:мой\s+|свой\s+)?альбом\s+(?P<q>.+)", t)
+        if m:
+            return Call("player.album", {"query": m.group("q")}, intent="player.album")
+        if re.fullmatch(rf"{verb}\s+(?:мою|свою|локальн\w+|скачанн\w+)\s+музык\w*"
+                        rf"|{verb}\s+музык\w*\s+(?:с|из)\s+(?:компьютера|компа|папки|плеера|ноутбука)"
+                        rf"|{verb}\s+(?:мои|свои)\s+(?:песни|треки|файлы)", t):
+            return Call("player.album", {"query": ""}, intent="player.album")
+        sources = (("yandex", r"яндекс\w*(?:\s+музык\w*)?"), ("spotify", r"спотифа\w*|спотифай\w*|spotify"),
+                   ("browser", r"браузер\w*|хром\w*|ютуб\w*|youtube"))
+        for key, words in sources:
+            if re.fullmatch(rf"(?:{verb}|переключи\w*)\s+(?:музык\w*\s+)?(?:из|с|в|на)\s+(?:{words})", t):
+                return Call("player.source", {"source": key}, intent="player.source")
+        if re.fullmatch(r"(?:перемешай|перемешать|включи\s+(?:перемешивание|шафл|случайн\w+ порядок))(?:\s+(?:песни|треки|музыку|плейлист))?", t):
+            return Call("player.shuffle", {"on": True}, intent="player.shuffle")
+        if re.fullmatch(r"(?:выключи\s+(?:перемешивание|шафл)|играй\s+по\s+порядку|по\s+порядку)", t):
+            return Call("player.shuffle", {"on": False}, intent="player.shuffle")
+        if re.fullmatch(rf"(?:повтори|повторяй|включи\s+повтор\w*|поставь\s+на\s+повтор)\s+(?:эт\w+\s+)?(?:песн\w*|трек\w*)|{verb}\s+(?:эт\w+\s+)?(?:песн\w*|трек\w*)\s+на\s+повтор", t):
+            return Call("player.repeat", {"mode": "one"}, intent="player.repeat")
+        if re.fullmatch(r"(?:включи\s+повтор\w*|повторяй\s+(?:альбом|вс[её]|плейлист))(?:\s+альбом\w*)?", t):
+            return Call("player.repeat", {"mode": "all"}, intent="player.repeat")
+        if re.fullmatch(r"(?:выключи|отключи|убери)\s+повтор\w*", t):
+            return Call("player.repeat", {"mode": "off"}, intent="player.repeat")
+        return None
 
     def _pause(self, t: str) -> Outcome | None:
         if re.fullmatch(

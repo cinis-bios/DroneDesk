@@ -13,6 +13,7 @@ from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
 from ..config import Settings
+from ..i18n import T
 from .dialogs import STYLE
 
 TIMEOUT_S = 180  # an open window that nobody speaks to must not keep the microphone for ever
@@ -26,7 +27,7 @@ class NameCalibrationDialog(QDialog):
     def __init__(self, assistant, settings: Settings, parent=None) -> None:
         super().__init__(parent)
         self.assistant, self.settings = assistant, settings
-        self.setWindowTitle("Подобрать имя по голосу")
+        self.setWindowTitle(T("Подобрать имя по голосу", "Tune her name to my voice"))
         self.setStyleSheet(STYLE)
         self.setMinimumWidth(480)
         layout = QVBoxLayout(self)
@@ -42,17 +43,17 @@ class NameCalibrationDialog(QDialog):
         self.rows.setWordWrap(True)
         self.result = QLabel()
         self.result.setWordWrap(True)
-        self.hint = QLabel("Говорите как обычно и после каждой попытки ждите отметки. Записи звука не сохраняются: "
-                           "остаются только слова перед фразой.")
+        self.hint = QLabel(T("Говорите как обычно и после каждой попытки ждите отметки. Записи звука не сохраняются: ", "Speak as usual and wait for the mark after each try. No sound is saved: ") +
+                           T("остаются только слова перед фразой.", "only the words in front of the phrase are kept."))
         self.hint.setWordWrap(True)
         self.hint.setStyleSheet("color: #9a8fbd; font-size: 9pt;")
         for widget in (self.head, self.prompt, self.progress, self.live, self.rows, self.result, self.hint):
             layout.addWidget(widget)
         buttons = QHBoxLayout()
-        self.forget = QPushButton("Сбросить подобранное")
-        self.again = QPushButton("Ещё раз")
-        self.save = QPushButton("Сохранить")
-        self.cancel = QPushButton("Отмена")
+        self.forget = QPushButton(T("Сбросить подобранное", "Reset what was tuned"))
+        self.again = QPushButton(T("Ещё раз", "Again"))
+        self.save = QPushButton(T("Сохранить", "Save"))
+        self.cancel = QPushButton(T("Отмена", "Cancel"))
         for b in (self.forget, self.again, self.save, self.cancel):
             buttons.addWidget(b)
         layout.addLayout(buttons)
@@ -75,12 +76,13 @@ class NameCalibrationDialog(QDialog):
 
     def _render(self) -> None:
         cal = self.cal
-        self.head.setText(f"Калибровка имени: {cal.character_name}. Скажите вслух, каждый раз новая фраза:")
-        self.prompt.setText(f"«{cal.prompt}»" if cal.prompt else "")
+        self.head.setText(T(f"Калибровка имени: {cal.character_name}. Скажите вслух, каждый раз новая фраза:",
+                           f"Name tuning: {cal.character_name}. Say out loud, a new phrase each time:"))
+        self.prompt.setText(T(f"«{cal.prompt}»", f"“{cal.prompt}”") if cal.prompt else "")
         self.prompt.setVisible(bool(cal.prompt))
         done = cal.done
         self.progress.setText(cal.progress)
-        self.live.setText(f"Слышу: {cal.live}" if cal.live and not done else "")
+        self.live.setText(T(f"Слышу: {cal.live}", f"Hearing: {cal.live}") if cal.live and not done else "")
         self.live.setVisible(bool(cal.live) and not done)
         self.rows.setText("<br>".join(f'<span style="color:{COLOR.get(a.status, "#ece6ff")}">{escape(cal.describe(a))}</span>'
                                       for a in cal.attempts))
@@ -90,14 +92,14 @@ class NameCalibrationDialog(QDialog):
         self.again.setEnabled(bool(cal.attempts))
         known = self.settings.wake.learned.get(self.assistant.character.id, []) if isinstance(self.settings.wake.learned, dict) else []
         self.forget.setEnabled(bool(known))
-        self.forget.setToolTip("Уже подобрано: " + ", ".join(f"«{k}»" for k in known) if known else "Пока ничего не подобрано")
+        self.forget.setToolTip(T("Уже подобрано: ", "Already tuned: ") + ", ".join(f"«{k}»" for k in known) if known else T("Пока ничего не подобрано", "Nothing tuned yet"))
         self.layout().activate()
         self.adjustSize()  # the window follows its text: the rows and the summary grow as the attempts come
 
     def _save(self) -> None:
         added = self.assistant.apply_name_calibration(self.cal)
         self.settings.save()
-        self.assistant.ui.bubble(f"Запомнила: {', '.join(f'«{a}»' for a in added)}." if added else "Это написание я уже знала.", "success")
+        self.assistant.ui.bubble(T("Запомнила: ", "Remembered: ") + ", ".join(f"«{a}»" for a in added) + "." if added else T("Это написание я уже знала.", "I already knew that spelling."), "success")
         self.accept()
 
     def _forget(self) -> None:

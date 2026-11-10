@@ -62,7 +62,8 @@ class RvcClient:
                    "--pitch", str(self.pitch), "--threads", str(self.threads)]
         try:
             self._proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log_file,
-                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                                          | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
         except OSError as error:
             raise RvcError("Не удалось запустить преобразователь голоса.") from error
         try:

@@ -641,6 +641,8 @@ def draft_with_model(url: str, model: str, post=None) -> Callable[[dict], str]:
         except Exception:  # noqa: BLE001 - the template is used instead
             return ""
         answer = re.sub(r"<think>.*?</think>", "", answer, flags=re.S).strip()
-        return "" if answer.startswith("{") else f"Здравствуйте!\n\n{answer}\n"
+        from ..i18n import T
+
+        return "" if answer.startswith("{") else f"{T('Здравствуйте!', 'Hello!')}\n\n{answer}\n"
 
     return write

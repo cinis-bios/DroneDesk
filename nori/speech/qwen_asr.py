@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,7 @@ import numpy as np
 log = logging.getLogger("nori.qwen")
 
 N_FFT, HOP, N_MELS, RATE = 400, 160, 128, 16000
+MAX_READ_S = 8.0  # normal: 1-2 s for a command; the longest healthy one in the logs is ~3.5 s
 FILES = ("encoder.int4.onnx", "decoder_init.int4.onnx", "decoder_step.int4.onnx", "decoder_weights.int4.data",
          "embed_tokens.bin", "tokenizer.json", "config.json")
 
@@ -133,10 +135,14 @@ class QwenAsr:
             ids += enc(f"language {self.language}<asr_text>")
         return ids, offset
 
-    def transcribe(self, audio: np.ndarray, max_new_tokens: int = 96) -> str:
-        """Text of one phrase (a few seconds). `audio`: float32, 16 kHz, mono."""
+    def transcribe(self, audio: np.ndarray, max_new_tokens: int = 96, max_seconds: float | None = MAX_READ_S) -> str:
+        """Text of one phrase (a few seconds). `audio`: float32, 16 kHz, mono.
+
+        A reading that runs past `max_seconds` (the processor was taken by something else: once 41 s for 2.5 s of speech) gives
+        "" and not the half of a sentence it has so far - half of a command is a different command."""
         if len(audio) < RATE // 4:
             return ""
+        started = time.perf_counter()
         max_new_tokens = min(max_new_tokens, 12 + int(len(audio) / RATE * 8))  # speech is ~6 tokens a second: never run on
         mel = log_mel(audio)
         features = self.encoder.run(None, {self._encoder_input: mel[None, :, :]})[0]
@@ -149,6 +155,9 @@ class QwenAsr:
         token = int(np.argmax(logits[0, -1]))
         out, position = [token], len(ids)
         while token not in self.eos and len(out) < max_new_tokens:
+            if max_seconds is not None and time.perf_counter() - started > max_seconds:
+                log.warning("reading given up after %.0f s (%d words in)", time.perf_counter() - started, len(out))
+                return ""
             logits, keys, values = self.step.run(None, {
                 "input_embeds": self.embed[token].astype(np.float32)[None, None, :],
                 "position_ids": np.array([[position]], dtype=np.int64), "past_keys": keys, "past_values": values})

@@ -9,6 +9,7 @@ from __future__ import annotations
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QWidget
+from .. import i18n
 
 ACCENT = {
     "heard": QColor("#9fe8ff"),
@@ -20,6 +21,7 @@ ACCENT = {
     "diag": QColor("#ffd98a"),
 }
 LABEL = {"heard": "Ты", "partial": "Слышу...", "error": "Ошибка", "diag": "Проверка слуха"}  # the rest: her name
+LABEL_EN = {"heard": "You", "partial": "Hearing...", "error": "Error", "diag": "Hearing check"}
 
 
 class Bubble(QWidget):
@@ -74,7 +76,7 @@ class Bubble(QWidget):
 
         Only those: any other message (a greeting, an answer, an error) was put up on purpose and
         keeps its own time, even when the state change that follows it reaches the screen later."""
-        if self.isVisible() and (self.kind == "partial" or (self.kind == "status" and self.text.startswith("Слушаю"))):
+        if self.isVisible() and (self.kind == "partial" or (self.kind == "status" and self.text.startswith(("Слушаю", "Listening")))):
             self._hide_timer.stop()
             self._fade_out()
 
@@ -125,7 +127,7 @@ class Bubble(QWidget):
         p.drawPath(path)
         p.setFont(self._label_font)
         p.setPen(accent)
-        p.drawText(QRectF(14, 9, rect.width() - 20, 16), Qt.AlignLeft, LABEL.get(self.kind, self.name))
+        p.drawText(QRectF(14, 9, rect.width() - 20, 16), Qt.AlignLeft, (LABEL_EN if i18n.en() else LABEL).get(self.kind, self.name))
         p.setFont(self._font)
         p.setPen(QColor("#f1ecff") if self.kind != "partial" else QColor("#b9b2cc"))
         p.drawText(QRectF(14, 26, rect.width() - 24, rect.height() - 30), Qt.TextWordWrap, self.text)

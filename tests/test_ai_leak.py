@@ -24,3 +24,10 @@ def test_the_colon_form_becomes_the_call_it_says():
 def test_ordinary_sentences_are_not_leaks():
     assert not is_leak("Дерево — это многолетнее растение.")
     assert not is_leak("Открываю ютуб.")
+
+
+def test_a_word_the_user_asked_about_is_not_a_leak():
+    answer = "JSON — это текстовый формат для обмена данными."
+    assert is_leak(answer)  # unasked, the word comes from her instructions
+    assert not is_leak(answer, "что такое json")
+    assert is_leak('Отвечаю JSON: {"tool": "web.search"}', "что такое json")  # the call itself is still never said

@@ -27,13 +27,53 @@ from typing import Callable
 
 import numpy as np
 
+from .. import i18n
 from ..config import APP_DIR, VoiceConfig, data_dir
 from .rvc_client import OUT_RATE as RVC_RATE
 from .rvc_client import RvcClient, RvcError
 from .xtts_client import OUT_RATE as XTTS_RATE
 from .xtts_client import XttsClient, XttsError, split_for_voice
 
+START_GATE_TIMEOUT_S = 90.0  # the voice model waits this long for hearing to be ready, then loads anyway
+
 log = logging.getLogger("nori.tts")
+
+_SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
+
+
+def en_line_key(text: str) -> str:
+    """The name an English line is stored under in models/voices/<id>/lines_en/ (scripts/prerender_en_*.py write them)."""
+    import hashlib
+
+    return hashlib.sha1(f"{re.sub(r'\s+', ' ', text).strip()}|en|1.00".encode("utf-8")).hexdigest()
+
+
+def ru_line_key(text: str) -> str:
+    """The name a Russian line is stored under in models/voices/<id>/lines_ru/ (qwen-tts/run_ru_all.sh renders them)."""
+    import hashlib
+
+    return hashlib.sha1(f"{re.sub(r'\s+', ' ', text).strip()}|ru|1.00".encode("utf-8")).hexdigest()
+
+
+def ready_line(folder: Path | None, text: str) -> np.ndarray | None:
+    """A line rendered ahead of time (her real voice, then her RVC model), as float32 at RVC_RATE; None when there is none.
+    The folder says the language: lines_ru holds Russian lines (Qwen3-TTS in her tone + her RVC model), anything else the
+    English ones (Chatterbox). Only finished files count: the renderer writes <key>.part and renames it when it is done."""
+    if folder is None:
+        return None
+    key = ru_line_key(text) if folder.name == "lines_ru" else en_line_key(text)
+    path = folder / f"{key}.wav"
+    if not path.is_file():
+        return None
+    import wave
+
+    try:
+        with wave.open(str(path)) as w:
+            if w.getframerate() != RVC_RATE or w.getnchannels() != 1 or w.getsampwidth() != 2:
+                return None
+            return np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
+    except (OSError, EOFError, wave.Error):
+        return None
 
 
 CHARS_PER_SECOND = 14.0  # how fast XTTS-v2 reads Russian, measured: for telling how long a sentence will be
@@ -43,27 +83,39 @@ class VoiceError(Exception):
     """Carries a Russian, user-facing message."""
 
 
+def base_model(config: VoiceConfig) -> str:
+    """The Piper voice that speaks (alone, or under the drone's RVC model): the Russian one, or the English one."""
+    return config.model_path_en if i18n.en() else config.model_path
+
+
+def backend_of(config: VoiceConfig) -> str:
+    """The backend in use. XTTS has Russian voices only (models/voices/<id>/ref.wav are Russian): in English the drones'
+    own English RVC models speak instead (models/rvc/en/<id>), never XTTS with a Russian accent."""
+    return "rvc" if config.backend == "xtts" and i18n.en() else config.backend
+
+
 def check_voice(config: VoiceConfig, rvc_dir: str | None = None) -> None:
     """`rvc_dir`: the model folder in use (the active character's); the settings' own folder when not given."""
     if config.backend not in ("piper", "rvc", "xtts"):
         raise VoiceError(f"Синтезатор «{config.backend}» не поддерживается. Есть Piper, RVC и XTTS.")
-    model = Path(config.model_path)
+    model = Path(base_model(config))
     if not model.is_file():
         raise VoiceError(f"Голос не найден: {model.name}. Установите голосовую модель (см. README).")
     if not Path(str(model) + ".json").is_file():
         raise VoiceError(f"Нет файла настроек голоса: {model.name}.json.")
-    if config.backend == "xtts":
+    if backend_of(config) == "xtts":
         if not Path(config.xtts_python).is_file():
             raise VoiceError("Нет окружения для голосов XTTS (.venv-xtts). См. раздел «Голоса дронов» в README.")
         if not (Path(config.xtts_model_dir) / "model.pth").is_file():
             raise VoiceError("Не найдена модель XTTS-v2 (models/xtts/model.pth). См. раздел «Голоса дронов» в README.")
-    if config.backend == "rvc":
+    if backend_of(config) == "rvc":
         folder = Path(rvc_dir or config.rvc_model_dir)
         if not any(folder.glob("*.pth")):
             raise VoiceError(f"Не найдена модель голоса (.pth) в {folder}.")
         if not Path(config.rvc_python).is_file():
             raise VoiceError("Нет окружения для голоса дрона (.venv-rvc). См. раздел «Голоса дронов» в README.")
-        for needed in (folder.parent / "rmvpe.pt", folder.parent / "hubert_base" / "model.safetensors"):
+        shared = folder.parent.parent if folder.parent.name == "en" else folder.parent  # models/rvc holds them for both
+        for needed in (shared / "rmvpe.pt", shared / "hubert_base" / "model.safetensors"):
             if not needed.is_file():
                 raise VoiceError(f"Не хватает файла {needed.name} для голоса дрона (папка models/rvc).")
 
@@ -119,6 +171,7 @@ class Speaker:
         self._speaking = False
         self._taking = False  # a phrase has left the queue but is not playing yet (the audio output is opening, a model loading)
         self.current_text = ""
+        self.start_gate: threading.Event | None = None  # set by the app: the voice model loads after hearing is ready
         threading.Thread(target=self._worker, name="nori-tts", daemon=True).start()
 
     # ----------------------------------------------------------- lifecycle
@@ -127,26 +180,27 @@ class Speaker:
         """Blocking model load + warm-up synthesis (the first synthesis is ~10x slower)."""
         from piper import PiperVoice
 
-        self._voice = PiperVoice.load(self.config.model_path)
-        list(self._voice.synthesize("Привет."))
+        self._base_path = base_model(self.config)
+        self._voice = PiperVoice.load(self._base_path)
+        list(self._voice.synthesize("Hello." if i18n.en() else "Привет."))
         if self._rvc_wanted():
             self._start_rvc()
         if self._xtts_wanted():
             # Half a minute and more. Meanwhile what is rendered ahead of time plays at once, the rest waits for the model.
             threading.Thread(target=self._start_xtts_quietly, name="nori-xtts-load", daemon=True).start()
         self._ready.set()
-        log.info("voice ready: %s (%s) @ %d Hz", Path(self.config.model_path).name,
+        log.info("voice ready: %s (%s) @ %d Hz", Path(self._base_path).name,
                  f"xtts {Path(self._xtts_voice).name}" if self._xtts_wanted() else
                  f"rvc {Path(self._active_dir).name}" if self._rvc_wanted() else "piper",
                  XTTS_RATE if self._xtts_wanted() else RVC_RATE if self._rvc_wanted() else self._voice.config.sample_rate)
 
     def _rvc_wanted(self) -> bool:
         """Re-voicing is on and the active character has a model."""
-        return self.config.backend == "rvc" and self._active_dir is not None
+        return backend_of(self.config) == "rvc" and self._active_dir is not None
 
     def _xtts_wanted(self) -> bool:
         """XTTS is on and the active character has a voice for it."""
-        return self.config.backend == "xtts" and self._xtts_voice is not None
+        return backend_of(self.config) == "xtts" and self._xtts_voice is not None
 
     def _start_xtts(self) -> None:
         with self._voice_lock:  # the start of the program and a change of drone may come here together
@@ -162,6 +216,11 @@ class Speaker:
             client.load_voice(voice)
 
     def _start_xtts_quietly(self) -> None:
+        # The voice model and the recogniser both load for tens of seconds on the same four cores; together the voice took
+        # ~100 s instead of ~20 s and the recogniser was slow too. The app sets this gate when hearing is ready.
+        gate = self.start_gate
+        if gate is not None and not gate.wait(START_GATE_TIMEOUT_S):
+            log.warning("recogniser not ready after %.0f s; loading the voice anyway", START_GATE_TIMEOUT_S)
         try:
             self._start_xtts()
         except XttsError as error:
@@ -203,14 +262,14 @@ class Speaker:
         try:
             with self._voice_lock:
                 folder, pitch = self._active_dir, self._active_pitch
-            if self.config.backend == "xtts":
+            if backend_of(self.config) == "xtts":
                 check_voice(self.config)
                 if self._xtts_voice is not None:
                     self._start_xtts()
                 self._swap_failed = False
             elif folder is not None:
                 check_voice(self.config, folder)
-            if self.config.backend == "xtts":
+            if backend_of(self.config) == "xtts":
                 pass
             elif folder is None:
                 if self._rvc is not None:
@@ -260,6 +319,33 @@ class Speaker:
             return  # stays not-ready: no other voice is put in its place
         self._ready.set()
 
+    def set_language(self) -> None:
+        """The language changed (i18n): the Piper voice under her words changes with it (the drone's model is the app's
+        to change, use_voice). Blocking for a second or two; nothing is said meanwhile, and never in the other language."""
+        path = base_model(self.config)
+        if self._voice is None or path == getattr(self, "_base_path", ""):
+            return
+        from piper import PiperVoice
+
+        self.stop()
+        self._ready.clear()
+        try:
+            voice = PiperVoice.load(path)
+            list(voice.synthesize("Hello." if i18n.en() else "Привет."))
+            self._voice, self._base_path = voice, path
+            # the drone's model of this language follows from the app (use_voice); what the other language used goes
+            if backend_of(self.config) != "rvc" and self._rvc is not None:
+                self._rvc.close()
+                self._rvc = None
+            if backend_of(self.config) != "xtts" and self._xtts is not None:
+                self._xtts.close()  # 2-3 GB of memory that nothing uses now
+                self._xtts = None
+        except Exception as error:  # noqa: BLE001 - a missing or broken voice file: said, and she stays silent
+            log.error("voice for %s failed: %s", i18n.lang(), error)
+            self.on_problem(f"Голос не загрузился: {Path(path).name}.")
+            return
+        self._ready.set()
+
     @property
     def ready(self) -> bool:
         return self._ready.is_set()
@@ -290,7 +376,7 @@ class Speaker:
         try:
             self._requests.put_nowait((generation, text, self._delivery))
         except queue.Full:
-            log.warning("speech queue full, dropping: %s", text[:40])
+            log.warning("speech queue full, dropped %d characters", len(text))  # never the words: the log keeps none
 
     def set_delivery(self, speed: float = 1.0, pause: float = 0.0) -> None:
         """Her pace for what is said next: speed within 0.9-1.1 of the user's setting (beyond that one voice model starts to
@@ -384,14 +470,17 @@ class Speaker:
                     completed = self._say_xtts(xtts, text, generation, pace, pause)
                     chunks = ()
                 else:
-                    chunks = voice.synthesize(text, syn_config=syn)
+                    chunks = self._pieces(voice, text, syn, rvc)
                 # One chunk per sentence: the first sentence plays while the rest is synthesised.
-                for index, chunk in enumerate(chunks):
+                for index, (ready, chunk) in enumerate(chunks):
                     if generation != self._generation:
                         completed = False
                         break
-                    samples = np.asarray(chunk.audio_float_array, dtype=np.float32)
-                    if rvc is not None:
+                    if ready is not None:  # rendered ahead of time: no Piper, no conversion
+                        samples = ready * max(0.0, min(1.0, self.config.volume))
+                    else:
+                        samples = np.asarray(chunk.audio_float_array, dtype=np.float32)
+                    if ready is None and rvc is not None:
                         samples = rvc.convert(samples, chunk.sample_rate)  # may take a couple of seconds
                         if generation != self._generation:
                             completed = False
@@ -421,6 +510,39 @@ class Speaker:
                 self.on_level(0.0)
                 self.on_end(completed)
 
+    def _ready_folder(self) -> Path | None:
+        """Where the active drone's English lines rendered ahead of time are: models/voices/<id>/lines_en, for the English
+        RVC voice only (the folder of her model is models/rvc/en/<id>)."""
+        source = self._active_dir or self._xtts_voice  # the RVC model folder, or (XTTS) her voice
+        if source is None:
+            return None
+        from ..config import MODELS_DIR
+
+        drone = Path(source)
+        drone = drone.parent if drone.suffix else drone
+        folder = MODELS_DIR / "voices" / drone.name / ("lines_en" if i18n.en() else "lines_ru")
+        return folder if folder.is_dir() else None
+
+    def _pieces(self, voice, text: str, syn, rvc):
+        """(ready audio, None) or (None, Piper chunk), one per sentence. A reply, or a sentence of it, that the drone has on
+        disk comes from there; the rest is synthesised as before."""
+        folder = self._ready_folder() if rvc is not None else None
+        whole = ready_line(folder, text)
+        if folder is None or whole is not None:
+            if whole is not None:
+                yield whole, None
+                return
+            for chunk in voice.synthesize(text, syn_config=syn):
+                yield None, chunk
+            return
+        for sentence in _SENTENCE_END.split(text.strip()):
+            ready = ready_line(folder, sentence)
+            if ready is not None:
+                yield ready, None
+            elif sentence.strip():
+                for chunk in voice.synthesize(sentence, syn_config=syn):
+                    yield None, chunk
+
     def _say_xtts(self, xtts: XttsClient, text: str, generation: int, pace: float = 1.0, pause: float = 0.0) -> bool:
         """Sentence by sentence into the audio buffer. False when it was cut off.
 
@@ -430,9 +552,18 @@ class Speaker:
 
         volume = max(0.0, min(1.0, self.config.volume))
         speed = round(max(0.5, min(2.0, self.config.speed * pace)), 2)
+        folder = self._ready_folder()  # lines rendered ahead of time (lines_ru / lines_en), if she has any
+        whole = ready_line(folder, text)
+        if whole is not None:
+            self._append_audio(whole * volume)
+            return True
         for number, sentence in enumerate(split_for_voice(text)):
             if number and pause:
                 self._append_audio(silence(pause, XTTS_RATE))  # her pause between two sentences
+            ready = ready_line(folder, sentence)
+            if ready is not None:
+                self._append_audio(ready * volume)
+                continue
             stream = xtts.speak(sentence, self._xtts_voice, speed)
             started = time.perf_counter()
             held: list[np.ndarray] = []

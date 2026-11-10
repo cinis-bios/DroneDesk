@@ -271,3 +271,18 @@ def test_ambiguous_seek_asks_then_finishes(world):
     assert "минуты или секунды" in speaker.said[-1]
     assistant.on_final("минут")
     assert speaker.said[-1] == "seek 300"
+
+
+def test_a_command_the_watchdog_gave_up_on_does_not_answer_twice(world):
+    assistant, ran, speaker, _listener, ui, _ai, clock = world
+    assistant._handle_serial += 1  # a command is being handled (a tool that has not come back)
+    assistant._set(State.EXECUTING)
+    clock.now += 61
+    assistant.tick()
+    assert ui.bubbles[-1] == ("error", "Команда выполняется слишком долго, остановила.")
+    said, shown = len(speaker.said), len(ui.bubbles)
+    assistant._finish(Result.done("Открываю Telegram."), "apps.open")  # the tool comes back after all
+    assert (len(speaker.said), len(ui.bubbles)) == (said, shown)
+    clock.now += 5
+    assistant.submit("открой ютуб")  # the next command is not cancelled with it
+    assert ran == [("web", "https://www.youtube.com")]

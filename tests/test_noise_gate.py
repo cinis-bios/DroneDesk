@@ -34,3 +34,43 @@ def test_floor_does_not_chase_speech():
     floor = gate.floor
     feed(gate, [0.05] * 50)
     assert gate.floor < floor * 1.5
+
+
+# ------------------------------------------------- sustained sound (music, a video)
+
+
+def test_music_above_the_ceiling_stops_counting_as_speech_once_absorbed():
+    gate = NoiseGate(85)
+    feed(gate, [0.0003] * 40)
+    music = 0.02  # well above the 0.006 ceiling: before, every block of it was "loud" for as long as it played
+    assert all(feed(gate, [music] * 5))
+    gate.absorb(music)
+    assert not any(feed(gate, [music] * 50))  # the same music is now the room
+    assert gate.update(music * 3)  # a voice clearly over it still counts
+
+
+def test_the_memory_of_music_fades_quickly_once_it_stops():
+    gate = NoiseGate(85)
+    feed(gate, [0.0003] * 40)
+    gate.absorb(0.02)
+    feed(gate, [0.0003] * 60)  # six seconds of quiet
+    assert gate.ambient < 0.002  # from 0.02: gone within seconds, not the ~40 s a slow fade would take
+    assert gate.update(0.004)  # a normal voice is heard again
+
+
+def test_a_sustained_stretch_is_reported_as_long_not_as_a_command():
+    from nori.speech.stt import Endpointer, sustained_level
+
+    ep = Endpointer(max_blocks=100, drop_long=True)
+    events = [ep.feed(b"\x40\x00" * 1600, True) for _ in range(120)]
+    assert "long" in events and "end" not in events
+    pcm = ep.take()
+    assert 0.001 < sustained_level(pcm) < 0.01
+
+
+def test_without_drop_long_the_cut_is_still_an_ordinary_end():
+    from nori.speech.stt import Endpointer
+
+    ep = Endpointer(max_blocks=50)
+    events = [ep.feed(b"\x40\x00" * 1600, True) for _ in range(120)]
+    assert "end" in events and "long" not in events

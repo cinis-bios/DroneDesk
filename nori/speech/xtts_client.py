@@ -113,7 +113,9 @@ class XttsClient:
                    "--temperature", str(self.temperature)]
         try:
             self._proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log_file,
-                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                          # below normal: when the voice and the recogniser want the same core, hearing wins
+                                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                                          | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
         except OSError as error:
             raise XttsError("Не удалось запустить голосовую модель.") from error
         try:

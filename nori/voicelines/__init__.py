@@ -59,6 +59,29 @@ CATEGORIES: dict[str, str] = {
     "document_made": "tail",  # after "Создала документ «…» в папке …"
     "connector_missing": "tail",  # after "Google Диск не подключён. …"
     "memory_saved": "tail",  # after "Запомнила проект …"
+    # the hidden events (voicelines/hidden.py, nori/hidden.py decides when)
+    "about": "whole",  # "что ты думаешь о N?": about@<who>, only where the documents give her a relation to them
+    "about_unknown": "whole",  # ...and where they do not: she claims nothing
+    "world": "whole",  # world@humans | copper9 | colony | company | drones
+    "topic": "whole",  # topic@dogs | pen | glasses | basement | railgun | handshake | sun | oil | manga | prom | gala | plan
+    "unusual": "whole",  # unusual@fly | food | selfdestruct | meaning: an odd request, answered in her manner
+    "explain": "lead",  # before a plain explanation ("что такое таймер?")
+    "chain": "whole",  # chain@<name>.1/.2/.3/.no: a short dialogue of two or three steps
+    "repeat_many": "tail",  # the same command a third time in ten minutes
+    "app_again": "tail",  # the same program opened a third time this session
+    "streak": "tail",  # five commands in a row without a failure
+    "welcome_back": "tail",  # the first command after half an hour of quiet
+    "called_often": "tail",  # called by her name ten times in half an hour
+    "night_first": "tail",  # the first command after one at night
+    "time": "tail",  # time@morning | day | evening | night: after "Сейчас 14:05."
+    "startup_morning": "whole", "startup_night": "whole", "startup_rare": "whole",
+    "rare": "replace",  # once in a long while, instead of "Готово."
+    "report_end": "tail",  # after the day's summary
+    "usage_week": "lead",  # before the weekly count of what was opened (only when the count is switched on)
+    "shift_start": "whole", "shift_end": "whole",  # J's working day
+    "switch_spam": "whole",  # chosen again after many switches in a few minutes
+    "switch_back": "whole",  # chosen again soon after she was left
+    "switch_midwork": "whole",  # chosen in the middle of the work
 }
 
 SLOTS = {"app_launch": "{label}", "web_search": "{where}"}
@@ -67,14 +90,29 @@ _DRONES = ("uzi", "n", "v", "j", "cyn")
 _cache: dict[str, dict[str, tuple[str, ...]]] = {}
 
 
-def lines_for(character_id: str) -> dict[str, tuple[str, ...]]:
-    """Her whole library (empty for a drone that has none yet). Loaded once, then kept."""
+def lines_for(character_id: str, lang: str = "ru") -> dict[str, tuple[str, ...]]:
+    """Her whole library (empty for a drone that has none yet). Loaded once, then kept. `lang` "en": her English library
+    (en_<id>.py) and the hidden events (en_hidden.py), written in English from the documents, not translated."""
+    if lang == "en":
+        key = f"en:{character_id}"
+        if key not in _cache:
+            if character_id not in _DRONES:
+                return {}
+            module = importlib.import_module(f"{__name__}.en_{character_id}")
+            merged = {k: tuple(v) for k, v in module.LINES.items()}
+            for k, v in importlib.import_module(f"{__name__}.en_hidden").LINES.get(character_id, {}).items():
+                merged[k] = merged.get(k, ()) + tuple(line for line in v if line not in merged.get(k, ()))
+            _cache[key] = merged
+        return _cache[key]
     if character_id not in _cache:
         if character_id not in _DRONES:
             return {}
         module = importlib.import_module(f"{__name__}.{character_id}")
-        work = importlib.import_module(f"{__name__}.work").LINES.get(character_id, {})
-        _cache[character_id] = {k: tuple(v) for k, v in {**module.LINES, **work}.items()}
+        merged: dict[str, tuple[str, ...]] = {k: tuple(v) for k, v in module.LINES.items()}
+        for extra in ("work", "hidden"):  # more lines for a category add to hers, never replace them
+            for k, v in importlib.import_module(f"{__name__}.{extra}").LINES.get(character_id, {}).items():
+                merged[k] = merged.get(k, ()) + tuple(line for line in v if line not in merged.get(k, ()))
+        _cache[character_id] = merged
     return _cache[character_id]
 
 

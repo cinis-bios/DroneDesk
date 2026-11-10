@@ -19,7 +19,7 @@ from typing import Any, Callable
 from ..productivity import documents as docs
 from ..productivity.connectors import ConnectorManager, State, connector_of
 from ..productivity.context import Context
-from ..productivity.files import FileManager, PathRefused, folder_of
+from ..productivity.files import FileManager, PathRefused, RunsCode, folder_of
 from ..productivity.memory import ProjectMemory, Refused
 from ..productivity.reminders import REPEAT_WORDS, ReminderBook
 from ..productivity.summarize import SummaryError, bullets, summarize
@@ -245,6 +245,8 @@ def _files(registry: Registry, s: Services) -> None:
             return Result.fail("Не знаю, какой файл открыть: сначала найдите его.")
         try:
             opened = fm.open(target)
+        except RunsCode:
+            return Result.fail("Программы и скрипты я не запускаю: откройте этот файл сами.")
         except PathRefused:
             return Result.fail("Этот файл вне разрешённых папок: открывать его я не буду.")
         except OSError:

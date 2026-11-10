@@ -27,3 +27,28 @@ def _no_real_browser(monkeypatch):
     monkeypatch.setattr(desktop, "_browse", lambda url: None)
     monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: True)
     monkeypatch.setattr(desktop, "_first_youtube_video", lambda query: None)  # and no live YouTube lookup either
+
+
+@pytest.fixture(autouse=True)
+def _a_quiet_afternoon(monkeypatch):
+    """The hidden events (nori/hidden.py) depend on the local hour and on chance. Every test runs on an ordinary weekday
+    afternoon with the rare lines off, so a run at 3 a.m. or an unlucky roll changes nothing; the tests of those very
+    things (test_hidden_events.py) set the hour and the chance themselves."""
+    import datetime as dt
+
+    from nori import hidden
+
+    monkeypatch.setattr(hidden, "system_now", lambda: dt.datetime(2026, 11, 4, 14, 0))
+    monkeypatch.setattr(hidden, "RARE_CHANCE", 0.0)
+    monkeypatch.setattr(hidden, "STARTUP_RARE_CHANCE", 0.0)
+
+
+@pytest.fixture(autouse=True)
+def _russian_unless_told(monkeypatch):
+    """The language is one module-wide state (nori/i18n.py). Every test starts in Russian with the usual clock, and an
+    English test cannot leave English behind for the next one."""
+    from nori import i18n
+
+    i18n.set_language("ru", "auto")
+    yield
+    i18n.set_language("ru", "auto")

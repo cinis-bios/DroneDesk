@@ -18,6 +18,9 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QFileDialo
                                QListWidget, QListWidgetItem, QMessageBox, QPushButton, QTabWidget, QVBoxLayout, QWidget)
 
 from ..productivity.reminders import REPEAT_WORDS
+from .. import i18n
+from ..i18n import T
+REPEAT_WORDS_EN = {"daily": "every day", "weekdays": "on weekdays", "weekly": "every week", "monthly": "every month"}
 from .dialogs import STYLE
 
 CARD_STYLE = """
@@ -41,8 +44,11 @@ QTabBar::tab:selected { background: #2a2045; color: #ece6ff; }
 def _when(moment: float) -> str:
     wall = dt.datetime.fromtimestamp(moment)
     today = dt.date.today()
-    day = "сегодня" if wall.date() == today else "завтра" if wall.date() == today + dt.timedelta(days=1) else wall.strftime("%d.%m")
-    return f"{day} {wall.hour}:{wall.minute:02d}"
+    if i18n.en():
+        day = "today" if wall.date() == today else "tomorrow" if wall.date() == today + dt.timedelta(days=1) else wall.strftime("%b %d")
+    else:
+        day = "сегодня" if wall.date() == today else "завтра" if wall.date() == today + dt.timedelta(days=1) else wall.strftime("%d.%m")
+    return f"{day} {i18n.clock(wall.hour, wall.minute)}"
 
 
 class ReminderCard(QWidget):
@@ -64,7 +70,7 @@ class ReminderCard(QWidget):
         box = QVBoxLayout(frame)
         box.setContentsMargins(12, 9, 12, 10)
         box.setSpacing(6)
-        self.title = QLabel("Напоминание")
+        self.title = QLabel(T("Напоминание", "Reminder"))
         self.title.setObjectName("title")
         self.text = QLabel()
         self.text.setWordWrap(True)
@@ -73,10 +79,10 @@ class ReminderCard(QWidget):
         self.more.setObjectName("more")
         row = QHBoxLayout()
         row.setSpacing(6)
-        self.done_button = QPushButton("Готово")
-        self.snooze_button = QPushButton("+10 мин")
-        self.open_button = QPushButton("Открыть")
-        self.close_button = QPushButton("Закрыть")
+        self.done_button = QPushButton(T("Готово", "Done"))
+        self.snooze_button = QPushButton(T("+10 мин", "+10 min"))
+        self.open_button = QPushButton(T("Открыть", "Open"))
+        self.close_button = QPushButton(T("Закрыть", "Close"))
         for button, action in ((self.done_button, "done"), (self.snooze_button, "snooze"), (self.open_button, "open"),
                                (self.close_button, "dismiss")):
             button.clicked.connect(lambda _=False, a=action: self._act(a))
@@ -99,9 +105,14 @@ class ReminderCard(QWidget):
             self.hide()
             return
         rid, text, related = self.queue[-1]
-        self.text.setText(text)
+        # the card lives as long as the app: its words follow the language at each showing
+        self.title.setText(T("Напоминание", "Reminder"))
+        for button, ru, en in ((self.done_button, "Готово", "Done"), (self.snooze_button, "+10 мин", "+10 min"),
+                               (self.open_button, "Открыть", "Open"), (self.close_button, "Закрыть", "Close")):
+            button.setText(T(ru, en))
+        self.text.setText(i18n.localize(text))
         waiting = len(self.queue) - 1
-        self.more.setText(f"Ещё ждут: {waiting}" if waiting else "")
+        self.more.setText(T(f"Ещё ждут: {waiting}", f"Still waiting: {waiting}") if waiting else "")
         self.more.setVisible(bool(waiting))
         self.open_button.setVisible(bool(related))
         self.adjustSize()
@@ -155,7 +166,7 @@ class _Panel(QDialog):
 
 class RemindersPanel(_Panel):
     def __init__(self, book, knowledge=None) -> None:
-        super().__init__("Напоминания и задачи")
+        super().__init__(T("Напоминания и задачи", "Reminders and tasks"))
         self.book, self.knowledge = book, knowledge
         tabs = QTabWidget()
         self.pending = QListWidget()
@@ -163,13 +174,13 @@ class RemindersPanel(_Panel):
         self.tasks = QListWidget()
         for widget in (self.pending, self.history, self.tasks):
             widget.setSelectionMode(QAbstractItemView.SingleSelection)
-        tabs.addTab(self._tab(self.pending, self.buttons(("Готово", self._done), ("Отложить на 10 мин", self._snooze),
-                                                         ("Отменить", self._cancel))), "Напоминания")
-        tabs.addTab(self._tab(self.tasks, self.buttons(("Выполнено", self._finish_task))), "Задачи")
-        tabs.addTab(self._tab(self.history, None), "История")
+        tabs.addTab(self._tab(self.pending, self.buttons((T("Готово", "Done"), self._done), (T("Отложить на 10 мин", "Snooze 10 min"), self._snooze),
+                                                         (T("Отменить", "Cancel"), self._cancel))), T("Напоминания", "Reminders"))
+        tabs.addTab(self._tab(self.tasks, self.buttons((T("Выполнено", "Done"), self._finish_task))), T("Задачи", "Tasks"))
+        tabs.addTab(self._tab(self.history, None), T("История", "History"))
         self.layout_.addWidget(tabs)
-        self.layout_.addWidget(self.note("Напоминания показывает и говорит сама DroneDesk, пока она запущена. "
-                                         "Добавить: «напомни завтра в девять …», «каждый понедельник напоминай …»."))
+        self.layout_.addWidget(self.note(T("Напоминания показывает и говорит сама DroneDesk, пока она запущена. ", "DroneDesk shows and says the reminders herself while she runs. ") +
+                                         T("Добавить: «напомни завтра в девять …», «каждый понедельник напоминай …».", "To add: “remind me tomorrow at 9 am to …”, “every monday at 9 am remind me to …”.")))
         self.refresh()
 
     @staticmethod
@@ -185,13 +196,16 @@ class RemindersPanel(_Panel):
         self.pending.clear()
         for r in self.book.fired() + self.book.pending():
             mark = "● " if r.status == "fired" else ""
-            repeat = f" · {REPEAT_WORDS[r.repeat]}" if r.repeat else ""
+            repeat = f" · {(REPEAT_WORDS_EN if i18n.en() else REPEAT_WORDS)[r.repeat]}" if r.repeat else ""
             item = QListWidgetItem(f"{mark}{_when(r.due)} — {r.text}{repeat}")
             item.setData(Qt.UserRole, r.id)
             self.pending.addItem(item)
         self.history.clear()
         names = {"created": "поставлено", "fired": "сработало", "missed": "пропущено", "done": "выполнено",
                  "snoozed": "отложено", "cancelled": "отменено", "dismissed": "закрыто", "edited": "изменено"}
+        if i18n.en():
+            names = {"created": "set", "fired": "went off", "missed": "missed", "done": "done", "snoozed": "snoozed",
+                     "cancelled": "cancelled", "dismissed": "closed", "edited": "changed"}
         for h in reversed(self.book.history(dt.datetime.now().timestamp() - 14 * 86400)[-200:]):
             self.history.addItem(f"{_when(h['at'])} {names.get(h['event'], h['event'])}: {h['text']}")
         self.tasks.clear()
@@ -217,7 +231,7 @@ class RemindersPanel(_Panel):
 
     def _cancel(self) -> None:
         if (r := self._selected()) is not None:
-            if QMessageBox.question(self, "Отменить", f"Отменить «{r.text}»?") == QMessageBox.Yes:
+            if QMessageBox.question(self, T("Отменить", "Cancel"), T(f"Отменить «{r.text}»?", f"Cancel “{r.text}”?")) == QMessageBox.Yes:
                 self.book.cancel(r)
                 self.refresh()
 
@@ -230,25 +244,25 @@ class RemindersPanel(_Panel):
 
 class MemoryPanel(_Panel):
     def __init__(self, memory, knowledge, settings, save: Callable[[], None], export_dir: Callable[[], Path]) -> None:
-        super().__init__("Память")
+        super().__init__(T("Память", "Memory"))
         self.memory, self.knowledge, self.settings, self.save, self.export_dir = memory, knowledge, settings, save, export_dir
-        self.enabled = QCheckBox("Запоминать то, что я прошу запомнить")
+        self.enabled = QCheckBox(T("Запоминать то, что я прошу запомнить", "Remember what I ask to remember"))
         self.enabled.setChecked(settings.memory_enabled)
         self.enabled.toggled.connect(self._toggle)
         self.layout_.addWidget(self.enabled)
         self.items = QListWidget()
         self.layout_.addWidget(self.items)
-        self.layout_.addLayout(self.buttons(("Папка проекта…", self._set_folder), ("Удалить", self._delete),
-                                            ("Экспорт…", self._export), ("Очистить всё", self._clear)))
-        self.layout_.addWidget(self.note("Здесь только то, что вы сами попросили запомнить. Пароли, коды и номера карт "
-                                         "не сохраняются. Разговоры сюда не попадают."))
+        self.layout_.addLayout(self.buttons((T("Папка проекта…", "Project folder…"), self._set_folder), (T("Удалить", "Delete"), self._delete),
+                                            (T("Экспорт…", "Export…"), self._export), (T("Очистить всё", "Clear all"), self._clear)))
+        self.layout_.addWidget(self.note(T("Здесь только то, что вы сами попросили запомнить. Пароли, коды и номера карт ", "Only what you asked her to remember is here. Passwords, codes and card numbers ") +
+                                         T("не сохраняются. Разговоры сюда не попадают.", "are never kept. Conversations don't end up here.")))
         self.refresh()
 
     def refresh(self) -> None:
         self.items.clear()
         for p in self.memory.projects():
-            item = QListWidgetItem(f"Проект {p.name}" + (f" — {p.description}" if p.description else "")
-                                   + (f"\n    {p.path}" if p.path else "\n    папка не указана"))
+            item = QListWidgetItem(T(f"Проект {p.name}", f"Project {p.name}") + (f" — {p.description}" if p.description else "")
+                                   + (f"\n    {p.path}" if p.path else T("\n    папка не указана", "\n    no folder given")))
             item.setData(Qt.UserRole, ("project", p.name))
             self.items.addItem(item)
         for m in self.memory.all():
@@ -256,7 +270,7 @@ class MemoryPanel(_Panel):
             item.setData(Qt.UserRole, ("memory", m.id))
             self.items.addItem(item)
         for fact in getattr(self.knowledge, "facts", []) or []:
-            item = QListWidgetItem(f"Факт: {fact}")
+            item = QListWidgetItem(T(f"Факт: {fact}", f"Fact: {fact}"))
             item.setData(Qt.UserRole, ("fact", fact))
             self.items.addItem(item)
 
@@ -271,9 +285,9 @@ class MemoryPanel(_Panel):
     def _set_folder(self) -> None:
         current = self._current()
         if not current or current[0] != "project":
-            QMessageBox.information(self, "Папка проекта", "Выберите проект в списке.")
+            QMessageBox.information(self, T("Папка проекта", "Project folder"), T("Выберите проект в списке.", "Choose a project in the list."))
             return
-        folder = QFileDialog.getExistingDirectory(self, f"Папка проекта {current[1]}", str(Path.home()))
+        folder = QFileDialog.getExistingDirectory(self, T(f"Папка проекта {current[1]}", f"Project folder {current[1]}"), str(Path.home()))
         if folder:
             self.memory.set_project_path(current[1], folder)
             self.refresh()
@@ -282,7 +296,7 @@ class MemoryPanel(_Panel):
         current = self._current()
         if not current:
             return
-        if QMessageBox.question(self, "Удалить", "Удалить выбранное из памяти?") != QMessageBox.Yes:
+        if QMessageBox.question(self, T("Удалить", "Delete"), T("Удалить выбранное из памяти?", "Delete the selection from memory?")) != QMessageBox.Yes:
             return
         kind, key = current
         if kind == "project":
@@ -297,10 +311,10 @@ class MemoryPanel(_Panel):
         folder = self.export_dir()
         folder.mkdir(parents=True, exist_ok=True)
         path = self.memory.export(folder / f"память-{dt.date.today().isoformat()}.json", getattr(self.knowledge, "facts", []))
-        QMessageBox.information(self, "Экспорт", f"Сохранено: {path}")
+        QMessageBox.information(self, T("Экспорт", "Export"), T(f"Сохранено: {path}", f"Saved: {path}"))
 
     def _clear(self) -> None:
-        if QMessageBox.question(self, "Очистить", "Удалить все проекты, воспоминания и факты? Это нельзя отменить.") != QMessageBox.Yes:
+        if QMessageBox.question(self, T("Очистить", "Clear"), T("Удалить все проекты, воспоминания и факты? Это нельзя отменить.", "Delete all projects, memories and facts? This can't be undone.")) != QMessageBox.Yes:
             return
         self.memory.clear()
         if self.knowledge is not None:
@@ -314,7 +328,7 @@ class ConnectionsPanel(_Panel):
     google_disconnect = Signal()
 
     def __init__(self, connectors, auth, settings, save: Callable[[], None], zone_name: str) -> None:
-        super().__init__("Подключения")
+        super().__init__(T("Подключения", "Connections"))
         self.connectors, self.auth, self.settings, self.save = connectors, auth, settings, save
         self.list = QListWidget()
         self.list.setMinimumHeight(400)  # all eleven services without scrolling
@@ -322,11 +336,12 @@ class ConnectionsPanel(_Panel):
         self.layout_.addWidget(self.list)
         self.account = QLabel()
         self.layout_.addWidget(self.account)
-        self.layout_.addLayout(self.buttons(("Файл клиента Google…", self._pick_client), ("Подключить Google", self.google_connect.emit),
-                                            ("Отключить Google", self._disconnect), ("Обновить", self.refresh)))
+        self.layout_.addLayout(self.buttons((T("Файл клиента Google…", "Google client file…"), self._pick_client), (T("Подключить Google", "Connect Google"), self.google_connect.emit),
+                                            (T("Отключить Google", "Disconnect Google"), self._disconnect), (T("Обновить", "Refresh"), self.refresh)))
         self.layout_.addWidget(self.note(
-            f"Часовой пояс: {zone_name}. Google подключается через страницу Google в браузере: пароль DroneDesk не видит, "
-            "доступ хранится в Диспетчере учётных данных Windows. Как создать файл клиента: docs/GOOGLE_SETUP.md."))
+            T(f"Часовой пояс: {zone_name}. Google подключается через страницу Google в браузере: пароль DroneDesk не видит, ",
+              f"Time zone: {zone_name}. Google connects through Google's page in the browser: DroneDesk never sees the password; ") +
+            T("доступ хранится в Диспетчере учётных данных Windows. Как создать файл клиента: docs/GOOGLE_SETUP.md.", "access is kept in the Windows Credential Manager. How to make the client file: docs/GOOGLE_SETUP.md.")))
         self.refresh()
 
     def refresh(self) -> None:
@@ -342,16 +357,17 @@ class ConnectionsPanel(_Panel):
         account = self.auth.account() if self.auth is not None else None
         client = self.settings.productivity.google_client_file
         if account:
-            self.account.setText(f"Аккаунт Google: {account['email'] or 'подключён'}")
+            self.account.setText(T(f"Аккаунт Google: {account['email'] or 'подключён'}", f"Google account: {account['email'] or 'connected'}"))
         else:
-            self.account.setText("Аккаунт Google не подключён." + ("" if client else " Сначала выберите файл клиента."))
+            self.account.setText(T("Аккаунт Google не подключён.", "The Google account isn't connected.")
+                                 + ("" if client else T(" Сначала выберите файл клиента.", " Choose the client file first.")))
 
     def _toggled(self, item: QListWidgetItem) -> None:
         self.connectors.enable(item.data(Qt.UserRole), item.checkState() == Qt.Checked)
         self.refresh()
 
     def _pick_client(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Файл OAuth-клиента Google (Desktop app)", str(Path.home() / "Downloads"),
+        path, _ = QFileDialog.getOpenFileName(self, T("Файл OAuth-клиента Google (Desktop app)", "Google OAuth client file (Desktop app)"), str(Path.home() / "Downloads"),
                                               "JSON (*.json)")
         if path:
             self.settings.productivity.google_client_file = path
@@ -359,7 +375,7 @@ class ConnectionsPanel(_Panel):
             self.refresh()
 
     def _disconnect(self) -> None:
-        if QMessageBox.question(self, "Отключить Google", "Отозвать доступ DroneDesk к аккаунту Google?") == QMessageBox.Yes:
+        if QMessageBox.question(self, T("Отключить Google", "Disconnect Google"), T("Отозвать доступ DroneDesk к аккаунту Google?", "Revoke DroneDesk's access to the Google account?")) == QMessageBox.Yes:
             self.google_disconnect.emit()
 
 

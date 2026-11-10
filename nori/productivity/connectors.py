@@ -45,8 +45,22 @@ class Connector:
     probe: Callable[[], tuple[State, str]] | None = None  # () -> (state, error) of the live check
 
     def line(self) -> str:
+        from .. import i18n
+
+        if i18n.en():
+            from ..i18n_en import label, translate_sentence
+
+            state = "off" if not self.enabled else _STATE_EN.get(self.state.value, self.state.value)
+            error = self.error if not i18n.has_russian(self.error or "") else (
+                translate_sentence(self.error) or _ERROR_EN.get(self.error, "error"))
+            return f"{label(self.title)}: {state}" + (f" ({error})" if self.error and self.enabled else "")
         state = "выключено" if not self.enabled else self.state.value
         return f"{self.title}: {state}" + (f" ({self.error})" if self.error and self.enabled else "")
+
+
+_STATE_EN = {"подключено": "connected", "не подключено": "not connected", "нужен вход": "sign-in needed",
+             "нужно разрешение": "permission needed", "нет сети": "offline", "ошибка": "error"}
+_ERROR_EN = {"Ollama не отвечает": "Ollama doesn't answer"}
 
 
 GOOGLE_SERVICES = {

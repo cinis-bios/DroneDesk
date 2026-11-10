@@ -31,6 +31,7 @@ from typing import Callable
 
 import numpy as np
 
+from .. import i18n
 from ..config import SttConfig
 
 log = logging.getLogger("nori.stt")
@@ -41,7 +42,8 @@ PARTIAL_EVERY = 0.8  # seconds between live-text updates while a phrase is being
 FILLER = {"а", "э", "м", "эм", "ну", "ээ", "хм"}  # what a character model writes for a cough or a click
 
 
-MAX_COMMAND_S = 10.0  # Qwen is not run on longer stretches (about 4 s of work per 10 s of sound)
+STALE_PHRASE_S = 15.0  # a phrase whose text arrives later than this after it was spoken is dropped
+MAX_COMMAND_S = 10.0 # Qwen is not run on longer stretches (about 4 s of work per 10 s of sound)
 
 
 class SttError(Exception):
@@ -79,20 +81,43 @@ class NoiseGate:
     threshold follows the floor, never above the user's sensitivity ceiling."""
 
     MIN_GATE = 0.0004
+    AMBIENT_MARGIN = 2.0  # over a sustained sound (music, a video) a voice must be this much louder to count
 
     def __init__(self, sensitivity: int) -> None:
         self.ceiling = (100 - max(0, min(100, sensitivity))) / 100 * 0.04
         self.floor = 0.001
+        self.ambient = 0.0  # level of a sound that went on for seconds without a pause (see absorb); fades once it stops
 
     @property
     def threshold(self) -> float:
-        return max(self.MIN_GATE, min(self.ceiling, self.floor * 3))
+        # The user's ceiling caps how deaf a *noisy room* may make her, but not a sound known to be sustained: a laptop's
+        # own music sits above the ceiling and, without this, every block of it counted as speech.
+        return max(self.MIN_GATE, min(self.ceiling, self.floor * 3), self.ambient * self.AMBIENT_MARGIN)
+
+    def absorb(self, level: float) -> None:
+        """A stretch of sound lasted too long to be a command: its typical level is the room for now."""
+        self.ambient = max(self.ambient, level)
 
     def update(self, level: float) -> bool:
         """Feed one block's level; returns whether it is louder than the room."""
         if level < self.floor * 2 + 1e-4:  # a quiet moment: the floor drifts toward it, speech never moves it
             self.floor += (level - self.floor) * 0.02
+        if self.ambient:
+            # while the sound goes on the memory of it fades slowly (halves in ~14 s); once it clearly stopped, quickly (~1.5 s)
+            self.ambient *= 0.95 if level < self.ambient * 0.5 else 0.995
+            if self.ambient < self.MIN_GATE:
+                self.ambient = 0.0
         return level >= self.threshold
+
+
+def sustained_level(pcm: bytes) -> float:
+    """The typical (median) loudness of 100 ms blocks of a recording: a voice over music moves the average, not the median."""
+    samples = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768.0
+    blocks = len(samples) // BLOCK
+    if blocks == 0:
+        return 0.0
+    levels = np.sqrt(np.mean(samples[: blocks * BLOCK].reshape(blocks, BLOCK) ** 2, axis=1))
+    return float(np.median(levels))
 
 
 class DeafSwitch:
@@ -115,8 +140,10 @@ class Endpointer:
     the beginning of the first word is inside the phrase. It ends after `end` quiet blocks, or at
     `max_blocks`. A burst shorter than `min_loud` blocks (a click, a knock) is dropped."""
 
-    def __init__(self, preroll: int = 5, start: int = 2, end: int = 5, max_blocks: int = 250, min_loud: int = 3) -> None:
+    def __init__(self, preroll: int = 5, start: int = 2, end: int = 5, max_blocks: int = 250, min_loud: int = 3,
+                 drop_long: bool = False) -> None:
         self.preroll, self.start, self.end, self.max_blocks, self.min_loud = preroll, start, end, max_blocks, min_loud
+        self.drop_long = drop_long  # reaching max_blocks without a pause is "long" (not a command), not an ordinary "end"
         self.reset()
 
     def reset(self) -> None:
@@ -142,6 +169,8 @@ class Endpointer:
             self._loud_total += 1
         else:
             self._quiet_run += 1
+        if self._quiet_run < self.end and len(self._speech) >= self.max_blocks and self.drop_long:
+            return "long"
         if self._quiet_run >= self.end or len(self._speech) >= self.max_blocks:
             return "end" if self._loud_total >= self.min_loud else "drop"
         return None
@@ -231,7 +260,10 @@ class Listener(threading.Thread):
         self._qwen = None  # Qwen3-ASR-1.7B when backend is "qwen"
         self._english = None  # Whisper large-v3-turbo on the iGPU (optional, loads in the background)
         self._doubt = None  # which words sound English-ish (speech/doubt.py), set up with the model
-        self._endpointer = Endpointer()
+        # Qwen reads nothing over MAX_COMMAND_S, so a stretch that long without a pause is cut at once and treated as the room's
+        # sound (music, a video) instead of being collected for 25 s while a real command could not be heard.
+        self._endpointer = (Endpointer(max_blocks=int(MAX_COMMAND_S * 10), drop_long=True) if config.backend == "qwen"
+                            else Endpointer())
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="nori-asr")  # keeps phrases in order
         self._generation = 0  # bumped whenever pending live-text jobs must be discarded
         self._partial_busy = False
@@ -313,12 +345,15 @@ class Listener(threading.Thread):
         finally:
             self._partial_busy = False
 
-    def _finished(self, pcm: bytes, serial: int | None = None, epoch: int | None = None) -> None:
+    def _finished(self, pcm: bytes, serial: int | None = None, epoch: int | None = None, heard_at: float | None = None) -> None:
         if serial is not None and serial < self._latest:  # a newer phrase is already waiting: this one is stale
             log.info("dropped a phrase that waited behind a newer one")
             return
         if epoch is not None and epoch != self._epoch:
             log.info("dropped a phrase heard before the click or the sleep")
+            return
+        if heard_at is not None and time.monotonic() - heard_at > STALE_PHRASE_S:  # it waited too long: do not even spend the work
+            log.info("dropped a phrase that waited %.0f s for its turn", time.monotonic() - heard_at)
             return
         started = time.perf_counter()
         try:
@@ -329,6 +364,10 @@ class Listener(threading.Thread):
         log.info("recognised %.1f s of audio in %.2f s", len(pcm) / (2 * RATE), time.perf_counter() - started)
         if epoch is not None and epoch != self._epoch:  # a click or a sleep came while it was being read (seconds on a processor)
             log.info("dropped a phrase that was read while the click or the sleep came")
+            return
+        if heard_at is not None and time.monotonic() - heard_at > STALE_PHRASE_S:
+            # a command that comes back half a minute late runs when the user has moved on, and is worse than no answer
+            log.info("dropped a phrase that was read %.0f s after it was spoken", time.monotonic() - heard_at)
             return
         if text and not (len(text) < 2 or set(text.split()) <= FILLER):
             self.on_final(text, self._second_reading(pcm, text, doubtful), doubtful)
@@ -346,7 +385,8 @@ class Listener(threading.Thread):
         try:
             audio = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768.0
             config = self._english.get_generation_config()
-            config.language, config.task, config.initial_prompt = "<|ru|>", "transcribe", WHISPER_PROMPT
+            config.language, config.task = ("<|en|>" if i18n.en() else "<|ru|>"), "transcribe"
+            config.initial_prompt = "" if i18n.en() else WHISPER_PROMPT
             second = str(self._english.generate(audio.tolist(), config).texts[0])
         except Exception:  # noqa: BLE001 - GigaAM's reading alone is always a valid answer
             log.exception("second reading failed")
@@ -372,13 +412,26 @@ class Listener(threading.Thread):
         except Exception:  # noqa: BLE001 - optional: without it GigaAM reads alone
             log.exception("second reader unavailable")
 
+    def qwen_language(self) -> str:
+        """In English the recogniser is told so (an English phrase must not come out as Russian letters); in Russian it
+        keeps the setting ("Russian", or "" = the model decides per phrase)."""
+        return "English" if i18n.en() else self.config.qwen_language
+
+    def set_language(self) -> None:
+        """The language changed: the next phrase is read in it. Nothing to reload."""
+        if self._qwen is not None:
+            self._qwen.language = self.qwen_language()
+            if i18n.en():
+                self._qwen.hint = ""
+
     def load_models(self) -> None:
         if self.config.backend == "qwen":  # one model does everything: no GigaAM, no Whisper, no word check
             from .qwen_asr import HINT, QwenAsr
 
             started = time.perf_counter()
-            self._qwen = QwenAsr(self.config.qwen_model_path, language=self.config.qwen_language,
-                                 hint=HINT if self.config.qwen_hint else "")
+            self._qwen = QwenAsr(self.config.qwen_model_path, threads=max(1, self.config.qwen_threads),
+                                 language=self.qwen_language(),
+                                 hint=HINT if self.config.qwen_hint and not i18n.en() else "")
             self._qwen.transcribe(np.zeros(8000, np.float32) + 1e-4)  # the first call is slow
             log.info("Qwen3-ASR ready in %.0f s", time.perf_counter() - started)
             return
@@ -465,17 +518,17 @@ class Listener(threading.Thread):
     def _pump(self, blocks: queue.Queue[bytes]) -> None:
         gate = NoiseGate(self.config.sensitivity)
         deaf_switch = DeafSwitch()
-        last_audio = time.time()
+        last_audio = time.monotonic()
         next_partial = 0.0
         while self._open.is_set() and not self._switch.is_set() and not self._stop.is_set():
             try:
                 data = blocks.get(timeout=0.5)
             except queue.Empty:
-                if time.time() - last_audio > 3:  # device vanished (sleep, unplugged): reopen
+                if time.monotonic() - last_audio > 3:  # device vanished (sleep, unplugged): reopen
                     log.info("microphone stopped delivering audio; reopening")
                     return
                 continue
-            last_audio = time.time()
+            last_audio = time.monotonic()
             if self._reset.is_set():
                 self._reset.clear()
                 self._drop_pending()
@@ -489,9 +542,15 @@ class Listener(threading.Thread):
             if deaf:
                 continue
             event = self._endpointer.feed(data, gate.update(level))
-            now = time.time()
+            now = time.monotonic()
             if event == "start":
                 next_partial = now + PARTIAL_EVERY
+            elif event == "long":
+                self._generation += 1
+                pcm = self._endpointer.take()
+                typical = sustained_level(pcm)
+                gate.absorb(typical)
+                log.info("skipped a %.0f s stretch of sound (not a command); level %.4f is now the room's", len(pcm) / (2 * RATE), typical)
             elif event in ("end", "drop"):
                 self._generation += 1  # live-text jobs for this phrase are now out of date
                 pcm = self._endpointer.take()
@@ -503,7 +562,7 @@ class Listener(threading.Thread):
                         log.info("skipped a %.0f s stretch of sound (not a command)", seconds)
                     else:
                         self._latest += 1
-                        self._worker.submit(self._finished, pcm, self._latest, self._epoch)
+                        self._worker.submit(self._finished, pcm, self._latest, self._epoch, now)
             elif self._endpointer.active and now >= next_partial and not self._partial_busy and self._qwen is None:  # too slow for live text
                 self._partial_busy = True
                 next_partial = now + PARTIAL_EVERY

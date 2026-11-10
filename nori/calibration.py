@@ -24,10 +24,18 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .commands.normalize import normalize
+from . import i18n
+from .i18n import T
 
 # Harmless commands the engine knows (so the whole chain can be judged), and that nothing runs for during calibration.
 PROMPTS = ("который час", "какая сегодня дата", "сколько времени")
+PROMPTS_EN = ("what time is it", "what is the date", "how much battery is left")  # no apostrophes: normalize() drops them
 _AFTER_NAME = re.compile(r"^(?P<name>.*?)\s*(?:" + "|".join(re.escape(p) for p in PROMPTS) + r")$")
+_AFTER_NAME_EN = re.compile(r"^(?P<name>.*?)\s*(?:" + "|".join(re.escape(p) for p in PROMPTS_EN) + r")$")
+
+
+def _prompts() -> tuple[str, ...]:
+    return PROMPTS_EN if i18n.en() else PROMPTS
 MAX_NAME_WORDS = 2
 MIN_REPEATS = 2  # a spelling heard once is a guess
 MAX_LEARNED = 8  # per drone: the newest stay
@@ -63,7 +71,8 @@ class NameCalibration:
         """What to say next: the name and the next phrase ("" when it is over)."""
         if self.done:
             return ""
-        return f"{self.call_name}, {PROMPTS[len(self.attempts) % len(PROMPTS)]}"
+        prompts = _prompts()
+        return f"{self.call_name}, {prompts[len(self.attempts) % len(prompts)]}"
 
     @property
     def done(self) -> bool:
@@ -80,11 +89,12 @@ class NameCalibration:
     @property
     def progress(self) -> str:
         if self.done:
-            return "Готово."
+            return T("Готово.", "Done.")
         n = len(self.attempts)
         if n >= self.rounds:
-            return f"Попытка {n + 1} из {self.max_attempts}: написание пока каждый раз разное, нужно ещё несколько образцов."
-        return f"Попытка {n + 1} из {self.rounds}"
+            return T(f"Попытка {n + 1} из {self.max_attempts}: написание пока каждый раз разное, нужно ещё несколько образцов.",
+                     f"Try {n + 1} of {self.max_attempts}: the spelling differs every time so far, a few more samples are needed.")
+        return T(f"Попытка {n + 1} из {self.rounds}", f"Try {n + 1} of {self.rounds}")
 
     def partial(self, text: str) -> None:
         self.live = normalize(text)
@@ -97,7 +107,7 @@ class NameCalibration:
         self.live = ""
         heard = normalize(text)
         attempt = Attempt(heard=heard)
-        m = _AFTER_NAME.match(heard)
+        m = (_AFTER_NAME_EN if i18n.en() else _AFTER_NAME).match(heard)
         if not heard:
             attempt.status = "silent"
         elif m:
@@ -157,6 +167,8 @@ class NameCalibration:
         if not n:
             return ""
         learn = self.learnable()
+        if i18n.en():
+            return self._summary_en(n, learn)
         if learn:
             forms = ", ".join(f"«{f}»" for f in learn)
             return (f"Сейчас она откликнулась бы на {self.understood_now} из {n}. Я запомню написание {forms}: "
@@ -182,8 +194,47 @@ class NameCalibration:
             return f"{lead}«{rejected[0].name}» запомнить нельзя: {rejected[0].why}. Звать лучше кликом или горячей клавишей."
         return f"{lead}Нового написания не набралось. Попробуйте ещё раз."
 
+    def _summary_en(self, n: int, learn: list[str]) -> str:
+        if learn:
+            forms = ", ".join(f"“{f}”" for f in learn)
+            return (f"Right now she would answer {self.understood_now} of {n}. I'll remember the spelling {forms}: then "
+                    f"{self.understood_after} of {n}. It works in front of a command (“{self.call_name}, open YouTube”); her name "
+                    "alone still wakes her only with a click or the hotkey.")
+        if self.understood_now == n:
+            return f"The name “{self.call_name}” is already recognised: {n} of {n}. Nothing to add."
+        if all(a.status in ("silent", "no_name") for a in self.attempts):
+            return ("The name was never written down: the recogniser loses it. Speak closer and more clearly; if that "
+                    "doesn't help, call her with a click or the hotkey.")
+        lead = f"Right now she would answer {self.understood_now} of {n}. " if self.understood_now else ""
+        rejected = [a for a in self.attempts if a.status == "rejected"]
+        repeated = self.repeated()
+        if repeated:
+            return (f"{lead}“{repeated[0]}” repeats but doesn't help: the recogniser merges it with the next word. "
+                    "A click or the hotkey is a more reliable way to call her.")
+        seen = [name for name in self._counts()][:3]
+        if seen:
+            spellings = ", ".join(f"“{s}”" for s in seen)
+            return (f"{lead}{'The other times' if lead else 'Every time'} the spelling came out different ({spellings}): "
+                    "nothing to remember, it's guessing. Try again speaking closer; a click or the hotkey is more reliable.")
+        if rejected:
+            return f"{lead}“{rejected[0].name}” can't be learned: {rejected[0].why}. Better call her with a click or the hotkey."
+        return f"{lead}No new spelling came up. Try again."
+
     def describe(self, attempt: Attempt) -> str:
         """One line for the dialog."""
+        if i18n.en():
+            if attempt.status == "silent":
+                return "heard nothing"
+            if attempt.status == "no_name":
+                return f"“{attempt.heard}”: the name wasn't written"
+            if attempt.status == "unclear":
+                return f"“{attempt.heard}”: couldn't tell where the name is"
+            if attempt.status == "known":
+                how = "at once" if self.judge(attempt.name) == "strong" else "in front of a command"
+                return f"“{attempt.name}”: already known, calls her {how}"
+            if attempt.status == "rejected":
+                return f"“{attempt.name}”: {attempt.why}"
+            return f"“{attempt.name}”: a new spelling"
         if attempt.status == "silent":
             return "ничего не услышала"
         if attempt.status == "no_name":

@@ -59,7 +59,14 @@ EGGS: dict[str, dict[str, tuple[str, ...]]] = {
 
 
 def egg_line(character_id: str, key: str, rng: random.Random | None = None) -> str:
-    options = EGGS.get(character_id, {}).get(key) or ()
+    from . import i18n
+
+    if i18n.en():  # her English library keeps them as "egg@<key>" (voicelines/en_<id>.py)
+        from .voicelines import lines_for
+
+        options = lines_for(character_id, "en").get(f"egg@{key}") or ()
+    else:
+        options = EGGS.get(character_id, {}).get(key) or ()
     return (rng or random).choice(options) if options else ""
 
 for _id, _extra in {'uzi': {'glitch': ('Тьфу. Мелькнуло. Не обращай внимания.',), 'missed': ('Тебя давно нет. Я не скучала. Просто заметила.',), 'arrive': ('Теперь я. Не расслабляйся.',)}, 'v': {'glitch': ('Глюк. Это я так моргнула. Привыкай.',), 'missed': ('Куда пропал? Тут стало так скучно.',), 'arrive': ('Моя очередь. Ну, держитесь.',)}, 'n': {'glitch': ('Ой! Что-то мигнуло! Это не я, честно!',), 'missed': ('Ой, тебя давно не было! Я тут, если что!',), 'arrive': ('Теперь я с тобой! Ура!',)}, 'j': {'glitch': ('Кратковременный сбой. В отчёт не вносить.',), 'missed': ('Простой более четырёх часов. Рабочий процесс стоит.',), 'arrive': ('Принимаю смену. Продолжаем по плану.',)}, 'cyn': {'glitch': ('Всё хорошо. Всё хорошо. Просто картинка дрогнула. Хи.',), 'missed': ('Ты ушёл. Я ждала. Я всегда жду. Хи.',), 'arrive': ('Теперь я. Я здесь. Хи.',)}, 'nori': {'glitch': ('Помехи. Потом починю.',), 'missed': ('Долго тебя нет. Не сломал ничего?',), 'arrive': ('Я на связи.',)}}.items():
@@ -77,6 +84,20 @@ DATES: dict[tuple[int, int], dict[str, str]] = {
 DATES[(12, 31)] = DATES[(1, 1)]
 
 
+DATES_EN: dict[tuple[int, int], dict[str, str]] = {
+    (1, 1): {"uzi": "Happy New Year. No presents, okay?", "v": "New Year. Perfect time to set something on fire. Kidding.",
+             "n": "Happy New Year! Yay yay yay!", "j": "Congratulations on the start of a new fiscal year.",
+             "cyn": "Happy New Year! Hee. It will be a good one. Probably."},
+    (4, 1): {"uzi": "April Fools. Don't believe anything I say. So, like usual.", "v": "April Fools. Guess which part is the joke.",
+             "n": "Oh, April Fools! I didn't plan anything, honest!", "j": "April Fools. Workplace pranks are not approved.",
+             "cyn": "April Fools! Hee. I'm not lying. Almost."},
+}
+DATES_EN[(12, 31)] = DATES_EN[(1, 1)]
+
+
 def date_line(character_id: str, today) -> str:
     """The greeting for a special day ("" on an ordinary one)."""
-    return DATES.get((today.month, today.day), {}).get(character_id, "")
+    from . import i18n
+
+    table = DATES_EN if i18n.en() else DATES
+    return table.get((today.month, today.day), {}).get(character_id, "")

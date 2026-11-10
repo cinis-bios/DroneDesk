@@ -58,6 +58,20 @@ class PathRefused(ValueError):
     """The path is outside the approved folders or points into the system."""
 
 
+class RunsCode(PathRefused):
+    """Opening this file would run it: a program, a script, a shortcut, an installer."""
+
+
+# "Открой файл" hands the path to the Windows association, as a double click would. For these types that means running
+# whatever the file is, and a file in Загрузки is not something a heard phrase (or the language model) should start.
+# Installed programs are opened by their own command ("открой телеграм"), which goes through the catalogue, not here.
+RUNS_CODE = frozenset({
+    ".exe", ".com", ".scr", ".pif", ".cpl", ".msi", ".msp", ".msix", ".appx", ".bat", ".cmd", ".ps1", ".psm1", ".vbs",
+    ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".reg", ".inf", ".scf", ".lnk", ".url", ".jar", ".py", ".pyw", ".msc",
+    ".application", ".appref-ms", ".gadget", ".chm",
+})
+
+
 def known_folder(name: str) -> Path:
     """Desktop, Documents, Downloads... where Windows really keeps them (they can be moved to OneDrive or another disk)."""
     ids = {"desktop": "{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}", "documents": "{FDD39AD0-238F-46AF-ADB4-6C85480369C7}",
@@ -271,6 +285,8 @@ class FileManager:
 
     def open(self, path: str | Path) -> Path:
         target = self.check(path)
+        if target.suffix.lower() in RUNS_CODE and not target.is_dir():
+            raise RunsCode(target.suffix.lower())
         self.opener(str(target))
         return target
 

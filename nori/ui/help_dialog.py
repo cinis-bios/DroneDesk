@@ -7,6 +7,8 @@ from html import escape
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialog, QLabel, QPushButton, QScrollArea, QVBoxLayout, QFrame
 
+from .. import i18n
+from ..i18n import T
 from .dialogs import STYLE
 
 COMMANDS = (
@@ -27,15 +29,39 @@ COMMANDS = (
 )
 
 
+COMMANDS_EN = (
+    ("Programs and sites", "open YouTube · launch the browser · close Discord · open the downloads folder"),
+    ("Music and video", "pause · resume · next track · play imagine dragons · go to 3:14 · rewind 10 seconds · what's playing"),
+    ("Sound and screen", "turn the volume down · set the volume to 50 · mute · make the screen darker · speak quieter"),
+    ("Timers", "set a timer for 5 minutes · remind me in an hour to call mom · set an alarm for 7:30 am · how much time is left · "
+               "cancel the timer · start the stopwatch"),
+    ("Schedule", "add a meeting tomorrow at 3 pm with Pete · what do I have tomorrow · when is my next meeting · "
+                 "every day at 9 am remind me to take pills"),
+    ("Notes and tasks", "take a note buy milk · read my notes · add a task write the report · what are my tasks · task report done"),
+    ("Memory", "remember that I love coffee · my name is … · what do you know about me · forget about coffee · "
+               "forget our conversation"),
+    ("Word and Excel", "create a document called report · read the document · create a spreadsheet called expenses"),
+    ("Google", "new google doc · new google sheet · open google drive"),
+    ("Editing and windows", "save · copy · paste · select all · type … · minimize the window · "
+                            "move the window to the other screen · pin the window on top · read the clipboard"),
+    ("Computer", "take a screenshot · what time is it · how much battery is left · what's slowing down my computer · "
+                 "lock the computer · shut down the computer (asks “yes”)"),
+    ("Sums", "what is twelve times seven · what's 15 percent of 2000 · what is five squared"),
+    ("Herself", "repeat that · quiet mode · speak out loud · switch to V · go to sleep · stop · "
+                "are you real, who is the best, tell me a secret, sing a song"),
+    ("Conversation", "everything else goes to the local language model, if Ollama is running: tell me what a black hole is"),
+)
+
+
 class HelpDialog(QDialog):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Что она умеет")
+        self.setWindowTitle(T("Что она умеет", "What she can do"))
         self.setStyleSheet(STYLE)
         self.resize(640, 560)
         layout = QVBoxLayout(self)
         rows = "".join(f'<p style="margin:0 0 8px 0"><b>{escape(title)}</b><br><span style="color:#cfc6ea">{escape(said)}</span></p>'
-                       for title, said in COMMANDS)
+                       for title, said in (COMMANDS_EN if i18n.en() else COMMANDS))
         text = QLabel(rows)
         text.setTextFormat(Qt.RichText)
         text.setWordWrap(True)
@@ -45,6 +71,6 @@ class HelpDialog(QDialog):
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidget(text)
         layout.addWidget(scroll)
-        close = QPushButton("Закрыть")
+        close = QPushButton(T("Закрыть", "Close"))
         close.clicked.connect(self.accept)
         layout.addWidget(close)

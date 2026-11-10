@@ -275,6 +275,10 @@ class ProductivityRules:
             if about:
                 params["description"] = re.sub(r"^(?:по|про|для)\s+", "", about) if about else ""
                 params["description"] = f"проект {about}" if not about.startswith("проект") else about
+                from .. import i18n
+
+                if i18n.en():  # the English user's own words, without a Russian word in front of them
+                    params["description"] = re.sub(r"^(?:about|for)\s+", "", about)
             return Call("memory.project", params, intent="memory.project")
         if re.fullmatch(r"запомни (?:название|имя) (?:моего |мой )?проекта", t):
             return Ask("Как называется проект?", lambda a: Call("memory.project", {"name": a.strip()}, intent="memory.project")
