@@ -187,6 +187,7 @@ class Avatar(QWidget):
         self._music_off_at: float | None = None  # when the music stopped: "music paused" for a few seconds after
         self._track = ""  # the title that plays, to notice a new one
         self._boosted = False  # the timer runs faster than the state asks, for a short move
+        self.personality = 1.0  # 0..1 (ui.personality): how often she does her own idle numbers and quirks; 0 = never
         self._clicks: list[float] = []
         self._next_act = _now() + 30.0
         self.music_on = False  # the media player plays (nori/ui/player.py): she listens along
@@ -455,9 +456,9 @@ class Avatar(QWidget):
         t = _now()
         if self.animation not in ("full", "enhanced") or self.ui_state is not UiState.IDLE or asleep(self.state):
             return
-        if t < self._next_act:
+        if t < self._next_act or self.personality <= 0.0:
             return
-        self._next_act = t + random.uniform(*self.motion.act_every)
+        self._next_act = t + random.uniform(*self.motion.act_every) / max(0.3, self.personality)
         act = "yawn" if self.night() and random.random() < 0.5 else self.motion.act
         if act and self._react[1] + self._react[2] < t:  # not on top of another reaction
             self.react(act)
@@ -607,10 +608,10 @@ class Avatar(QWidget):
         if m.glance > 0 and t >= self._next_glance:
             self._glance_until, self._glance_dir = t + 0.9, random.choice((-1.0, 1.0))
             self._next_glance = t + random.uniform(4.0, 10.0) / m.glance
-        if enhanced and m.quirks and t >= self._next_quirk:
+        if enhanced and m.quirks and t >= self._next_quirk and self.personality > 0.0:
             self._quirk_eyes, seconds = random.choice(m.quirks)
             self._quirk_until = t + seconds
-            self._next_quirk = t + random.uniform(*m.quirk_every)
+            self._next_quirk = t + random.uniform(*m.quirk_every) / max(0.3, self.personality)
         glance = 0.0
         if t < self._glance_until:  # out and back over 0.9 s
             glance = math.sin(math.pi * (1 - (self._glance_until - t) / 0.9)) * self._glance_dir

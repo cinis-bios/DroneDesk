@@ -172,6 +172,9 @@ class UiConfig:
     show_bubble: bool = True
     character: str = ""  # which drone (characters.py); "" = derived from `avatar` (settings from before the roster)
     easter_eggs: bool = True  # small surprises in her own manner (nori/eggs.py)
+    # How much of her character shows, 0..100: her remarks around a result, her idle lines and her idle numbers.
+    # 100 = as written; 50 = half as often; 0 = only the facts (the tools' own sentences), no remarks, no numbers.
+    personality: int = 100
     idle_remarks: bool = True  # now and then (15-30 min, in a quiet stretch) one line of her own in the bubble
     idle_voice: bool = False  # ...and said aloud, not only shown (off: a remark nobody asked for should not talk over anything)
     egg_mode: str = "full"  # "full" | "minimal": minimal = hidden lines only as answers to a direct phrase, nothing unasked

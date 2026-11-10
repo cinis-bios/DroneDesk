@@ -245,6 +245,7 @@ class Assistant:
         # Her personality at work (reactions.py): her lines, her mood, her pace. Words only, never which command runs.
         self.reactions = Reactions(clock)
         self.reactions.set_character(self.character)
+        self.reactions.intensity = self._personality()
         # The hidden events (hidden.py): the drones' world, the dialogue chains, the moments the session creates; the one
         # gate for everything she says unasked. The opt-in count of what she opens is kept only by the real application.
         from .config import data_dir
@@ -301,6 +302,18 @@ class Assistant:
         if deliver is not None and not append:
             deliver(*self.reactions.delivery())  # her pace and pauses, with her mood in them (same voice model)
         self.speaker.say(text, append=append)
+
+    def _personality(self) -> float:
+        """0..1 from ui.personality (0..100): how much of her character shows around the facts."""
+        try:
+            return max(0.0, min(1.0, float(getattr(self.settings.ui, "personality", 100)) / 100.0))
+        except (TypeError, ValueError):
+            return 1.0
+
+    def set_personality(self, percent: int) -> None:
+        """The user changed how much of her character shows (menu: Вид -> Характер)."""
+        self.settings.ui.personality = max(0, min(100, int(percent)))
+        self.reactions.intensity = self._personality()
 
     def _show_mood(self) -> None:
         """Her eyes follow her mood for a few seconds (the avatar's own eye sets; none = her usual eyes)."""
@@ -640,14 +653,14 @@ class Assistant:
         running; never right after the user spoke; not when nobody is there or the screen is locked; never the same line
         twice in a row. Shown in the bubble; said aloud only with `ui.idle_voice` (off by default). `ui.idle_remarks`
         switches it off altogether."""
-        if not self.settings.ui.idle_remarks or now < self._next_idle:
+        if not self.settings.ui.idle_remarks or now < self._next_idle or self._personality() <= 0.0:
             return
         if (self.state is not State.WAITING or self._speech_busy() or self._generating or self.calibration is not None
                 or self._pending_ask is not None or self._pending_confirm is not None or self.power_saver
                 or self.hidden.quiet_now()
                 or now - self._last_activity < IDLE_EVERY_S[0] / 3):
             return
-        self._next_idle = now + random.uniform(*IDLE_EVERY_S)
+        self._next_idle = now + random.uniform(*IDLE_EVERY_S) / max(0.3, self._personality())  # a calmer her speaks up less often
         idle, locked = self._presence()
         if locked or idle > 10 * 60:
             return  # nobody to say it to
@@ -1445,7 +1458,7 @@ class Assistant:
         if tool is not None and self.reactions.profile is not None:
             raw = result.say
             framed = self.reactions.present(tool, params or {}, result.ok, raw)
-            if tool:  # a command ran: the session's moments (hidden.py), at most one remark, the fact kept
+            if tool and self.reactions.intensity > 0.0:  # a command ran: the session's moments (hidden.py), at most one remark, the fact kept
                 framed = self.hidden.after(tool, params or {}, result.ok, raw, framed)
             if raw and raw in framed:
                 framed = framed.replace(raw, grammar(raw), 1)

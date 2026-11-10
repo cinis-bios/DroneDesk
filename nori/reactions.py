@@ -137,6 +137,7 @@ class Reactions:
         self.clock = clock
         self.rng = rng or random.Random()
         self.tail_chance = tail_chance
+        self.intensity = 1.0  # 0..1, the user's setting (ui.personality): how much of her manner goes around the facts
         self.character_id = ""
         self.profile: Profile | None = None
         self.lines: dict[str, tuple[str, ...]] = {}
@@ -250,6 +251,11 @@ class Reactions:
         if not say:
             return say
         now = self.clock()
+        if self.intensity <= 0.0:  # only the facts: the tool's own sentence, nothing of hers around it
+            self._fail_streak = 0 if ok else self._fail_streak + 1
+            self.feel("success" if ok else "failure")
+            return say
+        often = self.tail_chance * self.intensity  # her optional remarks come this often
         if not ok:
             self._fail_streak += 1
             if say in UNKNOWN:
@@ -289,19 +295,19 @@ class Reactions:
         if say in SUCCESS_GENERIC:
             return self.pick("success") or say
         work = WORK_TAILS.get(tool)
-        if work and self.lines.get(work) and self.rng.random() < self.tail_chance:
+        if work and self.lines.get(work) and self.rng.random() < often:
             return f"{say} {self.pick(work)}".strip()  # the tool's sentence first, whole; her remark after it
         if tool in WORK_LEADS and self.lines.get(WORK_LEADS[tool]):
             return f"{self.pick(WORK_LEADS[tool])} {say}".strip()
-        if tool.startswith("volume.") and self.rng.random() < self.tail_chance:
+        if tool.startswith("volume.") and self.rng.random() < often:
             return f"{say} {self.pick('volume')}".strip()
-        if tool in ("system.time", "system.date", "system.battery") and self.rng.random() < self.tail_chance:
+        if tool in ("system.time", "system.date", "system.battery") and self.rng.random() < often:
             return f"{say} {self.pick('system_status')}".strip()
         return say
 
     def lead(self, category: str, fact: str) -> str:
         """Her short lead-in, then the fact ("Так, уточни. На сколько поставить таймер?")."""
-        lead = self.pick(category)
+        lead = self.pick(category) if self.intensity > 0.0 else ""
         return f"{lead} {fact}".strip() if lead else fact
 
     # -------------------------------------------------------------- social

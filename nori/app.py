@@ -201,6 +201,7 @@ class NoriApp:
         self.bubble = Bubble()
         self._place_avatar()
         self.avatar.setWindowFlag(Qt.WindowStaysOnTopHint, ui.always_on_top)
+        self.avatar.personality = max(0, min(100, int(ui.personality))) / 100
         self.avatar.show()
 
         # --------------------------------------------------------- voice
@@ -550,6 +551,14 @@ class NoriApp:
             action.setCheckable(True)
             action.setChecked(self.settings.ui.animation == value)
             group.addAction(action)
+        manner = look.addMenu(T("Характер", "Character"))
+        manner_group = QActionGroup(manner)
+        current = self.settings.ui.personality
+        for label, value in ((T("Яркий", "Vivid"), 100), (T("Спокойный", "Calm"), 50), (T("Только по делу", "Facts only"), 0)):
+            action = manner.addAction(label, lambda v=value: self._set_personality(v))
+            action.setCheckable(True)
+            action.setChecked(min((100, 50, 0), key=lambda v: abs(v - current)) == value)
+            manner_group.addAction(action)
         self.on_top_action = look.addAction(T("Поверх всех окон", "Always on top"), self._toggle_on_top)
         self.on_top_action.setCheckable(True)
         self.on_top_action.setChecked(self.settings.ui.always_on_top)
@@ -783,6 +792,12 @@ class NoriApp:
         else:
             self.assistant.sleep()
             self._on_bubble("Сплю. Микрофон выключен.", "status")
+
+    def _set_personality(self, percent: int) -> None:
+        """How much of her character shows: her remarks, her idle lines, her idle numbers (0 = only the facts)."""
+        self.assistant.set_personality(percent)
+        self.avatar.personality = self.settings.ui.personality / 100
+        self.settings.save()
 
     def _set_animation(self, mode: str) -> None:
         self.settings.ui.animation = mode
