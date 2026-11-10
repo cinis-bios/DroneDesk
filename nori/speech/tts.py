@@ -133,8 +133,13 @@ def silence(seconds: float, rate: int) -> np.ndarray:
     return np.zeros(max(0, int(seconds * rate)), dtype=np.float32)
 
 
+DRAIN_STALL_S = 1.5  # the buffer not getting shorter for this long means the device is gone
+
+
 class Speaker:
     """Owns the voice and the audio output. say() never blocks the caller."""
+
+    _closed = False  # close() was called: the worker thread ends
 
     def __init__(self, config: VoiceConfig, on_level: Callable[[float], None] | None = None,
                  on_start: Callable[[], None] | None = None, on_end: Callable[[bool], None] | None = None,
@@ -419,6 +424,17 @@ class Speaker:
                                        blocksize=1024, latency="low")
         self._stream.start()
 
+    def _drop_stream(self) -> None:
+        """Let go of the output stream, whatever state it is in; the next phrase opens a new one."""
+        stream, self._stream = self._stream, None
+        if stream is None:
+            return
+        try:
+            stream.stop()
+            stream.close()
+        except Exception:  # noqa: BLE001 - a device that vanished may refuse even to be closed
+            log.info("the old sound stream did not close cleanly")
+
     def _pending_samples(self) -> int:
         with self._buffer_lock:
             return len(self._buffer)
@@ -427,7 +443,10 @@ class Speaker:
         import time
 
         while True:
-            generation, text, (pace, pause) = self._requests.get()
+            request = self._requests.get()
+            if request is None or self._closed:
+                return  # close(): the thread ends with the speaker
+            generation, text, (pace, pause) = request
             self._taking = True
             if not self._ready.wait(timeout=300):  # a model on a processor can take minutes on a cold start
                 log.error("voice never became ready; dropping a phrase")
@@ -492,8 +511,22 @@ class Speaker:
                 # Wait for the audio to drain only when nothing else is queued. Waiting after every
                 # sentence (as before) meant the next one was synthesised - and with the RVC voice
                 # converted, 1-2 s - only after this one had finished playing: a pause at every full stop.
+                left, stalled_since = self._pending_samples(), None
                 while completed and self._pending_samples() > 0 and self._requests.empty():
-                    if generation != self._generation:
+                    if generation != self._generation or self._closed:
+                        completed = False
+                        break
+                    pending = self._pending_samples()
+                    if pending < left:
+                        left, stalled_since = pending, None
+                    elif stalled_since is None:
+                        stalled_since = time.monotonic()
+                    elif time.monotonic() - stalled_since > DRAIN_STALL_S:
+                        # The device stopped taking sound (headphones pulled out, Bluetooth gone): waiting for it would
+                        # keep her "speaking", and so deaf, for ever. Drop what is left and open the device again next time.
+                        log.warning("the sound device stopped taking audio; it is reopened for the next phrase")
+                        self._drop_stream()
+                        self._clear_audio()
                         completed = False
                         break
                     time.sleep(0.02)
@@ -608,7 +641,12 @@ class Speaker:
             self._buffer = np.concatenate([self._buffer, samples])
 
     def close(self) -> None:
+        self._closed = True
         self.stop()
+        try:
+            self._requests.put_nowait(None)  # wakes the worker so that it ends
+        except queue.Full:
+            pass  # it is busy: it sees `_closed` at its next step
         if self._xtts is not None:
             self._xtts.close()
         if self._rvc is not None:

@@ -338,3 +338,31 @@ def test_the_protocol_frames_match_the_real_worker():
     for frame in ("RDY1", "CHK1", "END1", "ERR1", "TTS1", "VOX1", "STOP"):
         assert f'b"{frame}"' in source
     assert struct.calcsize("<II") == 8 and subprocess  # (imports used)
+
+
+def _voice_threads():
+    import threading
+
+    return sum(1 for t in threading.enumerate() if t.name == "nori-tts" and t.is_alive())
+
+
+def test_a_device_that_stops_taking_sound_does_not_leave_her_speaking_for_ever(tmp_path, monkeypatch):
+    """Headphones pulled out: nothing takes the audio any more. She must not stay "speaking" (and so deaf) for ever."""
+    import time
+
+    from nori.speech import tts
+
+    monkeypatch.setattr(tts, "DRAIN_STALL_S", 0.1)
+    before = _voice_threads()
+    speaker = make_speaker(tmp_path)  # its output is a stub: the buffer never gets shorter
+    ended = []
+    speaker.on_end = ended.append
+    speaker.say("Раз.")
+    deadline = time.time() + 10
+    while (speaker.busy or not ended) and time.time() < deadline:
+        time.sleep(0.02)
+    assert ended == [False] and not speaker.busy and len(speaker._buffer) == 0
+    speaker.close()  # and the thread ends with the speaker
+    while _voice_threads() > before and time.time() < deadline:
+        time.sleep(0.02)
+    assert _voice_threads() == before
