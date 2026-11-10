@@ -21,6 +21,7 @@ from typing import Any, Callable, Protocol
 
 from .. import i18n
 from . import english
+from .context import ActionContext
 from .intent import simplify
 from .normalize import normalize
 from .outcomes import Ask, Call, Compound, NoMatch, Outcome, Plan, Reply  # noqa: F401 - the outcomes are imported from here everywhere
@@ -60,6 +61,8 @@ class Engine(ProductivityRules, WorkspaceRules):
         self.clock = clock
         self.entities = None  # entities.EntityStore: known names, set by the application (see entities.py)
         self.music = music  # where "включи <песню>" goes: "yandex" (the app on this PC) or "youtube"
+        self.context = ActionContext(clock)  # what she did a moment ago (commands/context.py): "теперь найди…", "включи первый"
+        self._following = False
         self._rules: list[tuple[str, Callable[[str], Outcome | None]]] = [
             ("assistant.stop", self._stop),
             ("assistant.sleep", self._sleep),
@@ -69,6 +72,7 @@ class Engine(ProductivityRules, WorkspaceRules):
             ("assistant.repeat", self._repeat),
             ("assistant.quiet", self._quiet),
             ("assistant.easter", self._easter),
+            ("context.follow_up", self._follow_up),
             ("productivity.reminders", self._p_reminders),
             ("timer", self._timer),
             ("system.battery", self._battery),
@@ -204,6 +208,53 @@ class Engine(ProductivityRules, WorkspaceRules):
                 return None
             calls.append(outcome)
         return Compound(calls)
+
+    # ------------------------------------------------------------ follow-ups (commands/context.py)
+
+    _THEN = r"(?:теперь|тогда)"
+    _THERE = r"(?:там|здесь|тут|на н[её]м|в н[её]м)"
+    _FIND_OR_PLAY = r"(?P<verb>найди|поищи|ищи|покажи|включи|поставь|запусти)"
+    _OWN_PLACE = re.compile(r"\b(?:ютуб\w*|youtube|гугл\w*|google|яндекс\w*|интернет\w*|сети|браузер\w*|файл\w*|папк\w*|"
+                            r"телеграм\w*|почт\w*|письм\w*|диск\w*|документ\w*)\b")
+
+    def _follow_up(self, t: str) -> Outcome | None:
+        """A phrase that leans on the last command: "теперь найди Imagine Dragons" after YouTube was opened searches
+        YouTube, "включи первый" plays the first result of that search. Only with a word that says so ("теперь", "там",
+        "первый"): a plain "найди X" stays an ordinary search. A phrase that is a command of its own ("теперь включи
+        музыку", "теперь найди файл отчёт") is that command; one that names its own place is left to the other rules."""
+        if self._following:
+            return None
+        recent = self.context.recent()
+        first = re.fullmatch(rf"(?:{self._THEN}\s+)?(?:включи|открой|запусти|поставь|покажи|давай)\s+(?:сам\w+\s+)?перв\w+"
+                             r"(?:\s+(?:результат|ролик|видео|видос|клип|вариант))?", t)
+        if first:
+            if recent is not None and recent.place == "youtube" and recent.params.get("query"):
+                return Call("web.youtube", {"query": recent.params["query"], "play": True}, intent="web.youtube.play")
+            return None
+        m = (re.fullmatch(rf"{self._THEN}\s+{self._FIND_OR_PLAY}\s+(?:{self._THERE}\s+)?(?P<q>.+)", t)
+             or re.fullmatch(rf"{self._FIND_OR_PLAY}\s+{self._THERE}\s+(?P<q>.+)", t)
+             or re.fullmatch(rf"{self._FIND_OR_PLAY}\s+(?P<q>.+?)\s+{self._THERE}", t))
+        if not m:
+            return None
+        verb, query = m.group("verb"), m.group("q").strip()
+        plain = f"{verb} {query}"
+        self._following = True
+        try:
+            sure = self._single(plain, guess=False)  # a command in its own right wins over the context
+            own = isinstance(sure, Ask) or (isinstance(sure, Reply) and sure.ok) or (isinstance(sure, Call) and sure.tool != "web.search")
+            if own:  # "not found" is no command of its own: the context may know what was meant
+                return sure
+            place = recent.place if recent is not None else ""
+            if place in ("youtube", "music") and not self._OWN_PLACE.search(query) and self.resolver.resolve(query) is None:
+                play = verb in ("включи", "поставь", "запусти")
+                if place == "music":
+                    return Call("music.play", {"query": query}, intent="music.play")
+                return Call("web.youtube", {"query": query, **({"play": True} if play else {})},
+                            intent="web.youtube.play" if play else "web.youtube")
+            outcome = self._single(plain)  # no place to lean on: the phrase without "теперь" / "там"
+            return None if isinstance(outcome, NoMatch) else outcome
+        finally:
+            self._following = False
 
     # ------------------------------------------------------------ assistant
 

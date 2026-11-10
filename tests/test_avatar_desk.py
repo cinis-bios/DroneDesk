@@ -180,6 +180,40 @@ def test_no_drone_is_cut_off_by_the_window_in_any_state(qt, monkeypatch, mode):
             assert len(edges) == 1, f"the desk moved: {character.id} {state.name} {mode} {sorted(edges)}"
 
 
+def test_no_short_move_cuts_a_drone_off_even_over_music(qt, monkeypatch):
+    """Every installed drone, every move of the state machine (ui/animation.py), played over the sway of the music (the
+    widest she ever moves): nothing touches the edge of the window and no gap opens above the desk."""
+    from nori.ui.animation import CLIPS
+
+    drones = installed_drones()
+    if not drones:
+        pytest.skip("the characters are not imported on this machine")
+    clock = [9000.0]
+    monkeypatch.setattr(module, "_now", lambda: clock[0])
+    for character, folder in drones:
+        a = Avatar(size=150, animation="enhanced")
+        a.load_avatar(folder)
+        a.set_motion(character.motion)
+        a.set_state(State.WAITING)
+        a.music_intensity = 1.0
+        a.set_music(True, 1.0)
+        for kind, clip in CLIPS.items():
+            clock[0] += 100
+            a.anim.stop_clip()
+            a.react(kind)
+            assert a._react[0] == kind
+            for i in range(int(clip.length / 0.05) + 2):
+                clock[0] += 0.05
+                a._music_pulse = float(i % 2)
+                alpha = alpha_of(grab(a))
+                where = f"{character.id} {kind} frame {i}"
+                if kind not in ("swap", "glitch"):  # those two fade the whole picture: the body check below does not apply
+                    desk_top = round(a._origin.y() + a.rig.desk.y * a._factor)
+                    middle = alpha[desk_top - 3 : desk_top - 1, alpha.shape[1] // 2 - 3 : alpha.shape[1] // 2 + 4]
+                    assert (middle > 200).all(), "a gap between her and the desk: " + where
+                assert not (alpha[0] > 8).any() and not (alpha[:, 0] > 8).any() and not (alpha[:, -1] > 8).any(), where
+
+
 def test_every_installed_drone_has_more_than_one_mouth_shape_for_talking(qt):
     drones = installed_drones()
     if not drones:

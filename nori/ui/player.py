@@ -186,6 +186,8 @@ class MediaPlayer(QWidget):
     """The window and the local player in one: see the module docstring."""
 
     dance = Signal(bool, float)  # music is playing; the beat pulse 0..1 (0 when the source has no audio to read)
+    track_changed = Signal(str)  # the title that plays now, once per change, while the drone listens along
+    _dance_title = ""
     message = Signal(str)  # a short line for the bubble ("Нет файлов в папке")
     settings_changed = Signal()
 
@@ -907,6 +909,13 @@ class MediaPlayer(QWidget):
         external = ext is not None and ext.status == sessions.PLAYING
         on = self.cfg.dance and (local or external)
         self.dance.emit(on, self.beat.pulse(time.monotonic()) if local else 0.0)
+        if on:  # which title she is listening to: the avatar notices a new one
+            title = (self.track.title if local and self.track is not None else ext.title if external else "") or ""
+            if title and title != self._dance_title:
+                self._dance_title = title
+                self.track_changed.emit(title)
+        else:
+            self._dance_title = ""
         # auto-hide to the small button
         if (self.cfg.auto_hide and self.mode in ("mini", "expanded") and not self.underMouse()
                 and time.time() - self._last_hover > self.cfg.auto_hide_s):

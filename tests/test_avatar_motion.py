@@ -110,6 +110,7 @@ def test_asleep_or_off_nothing_moves(avatar):
 
 
 def test_one_timer_and_a_low_idle_rate(avatar):
+    avatar.anim.stop_clip()  # no short move is playing (one is drawn at 30 a second for its moment): plain idling
     avatar.set_animation("full")
     assert len(avatar.findChildren(QTimer)) == 1
     assert avatar._timer.interval() >= 100  # 10 fps idle

@@ -470,6 +470,7 @@ class NoriApp:
         self.player.set_character(self.assistant.character.id, animate=False)
         self.avatar.music_intensity = self.settings.media.dance_intensity / 100
         self.player.dance.connect(self.avatar.set_music)
+        self.player.track_changed.connect(self.avatar.set_track)
         self.player.message.connect(lambda text: self._on_bubble(text, "error"))
 
     def _apply_media_settings(self) -> None:

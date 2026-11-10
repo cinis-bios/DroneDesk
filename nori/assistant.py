@@ -1023,6 +1023,7 @@ class Assistant:
         elif isinstance(outcome, Ask):
             self._pending_ask = outcome
             self.reactions.feel("unknown")
+            self._event("confused")  # she has to ask: a lean to one side (ui/animation.py)
             question = self.reactions.lead("confusion", outcome.question) if self.reactions.profile else outcome.question
             self._say(question, "status")
             self._set(State.LISTENING)
@@ -1075,6 +1076,8 @@ class Assistant:
         if not line:
             return False
         self._finish(Result.done(line), tool=None)
+        if kind in ("thanks", "compliment"):
+            self._event("happy")  # after the nod of the answer: two small hops
         return True
 
     @staticmethod
@@ -1167,6 +1170,7 @@ class Assistant:
                 if found.status in ("exact", "sound"):
                     call.params["query"] = found.query
             result = self.registry.execute(call.tool, call.params)
+            self._note(call, result)
             if not result.ok:
                 self._finish(result)  # stop at the first that fails and say so
                 return
@@ -1262,7 +1266,15 @@ class Assistant:
                 self._keep_capitals(again, fixed)
                 self.ui.bubble(fixed, "heard")
                 result = self.registry.execute(again.tool, again.params)
+                call = again
+        self._note(call, result)
         self._finish(result, call.tool, call.params)
+
+    def _note(self, call: Call, result: Result) -> None:
+        """What she just did, for the next phrase ("теперь найди…", "включи первый"): commands/context.py."""
+        context = getattr(self.engine, "context", None)
+        if context is not None:
+            context.note(call.tool, call.params, result.ok)
 
     def _assistant_tool(self, tool: str, params: dict | None = None) -> None:
         if tool == "assistant.character":
@@ -1311,6 +1323,8 @@ class Assistant:
         elif tool == "assistant.forget_chat":
             if self.ai is not None and hasattr(self.ai, "forget_chat"):
                 self.ai.forget_chat()
+            if getattr(self.engine, "context", None) is not None:
+                self.engine.context.clear()  # and what she did a moment ago
             self._finish(Result.done("Забыла наш разговор. Начнём сначала."))
         elif tool == "assistant.voice_volume":
             voice = self.settings.voice

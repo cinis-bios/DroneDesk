@@ -445,12 +445,10 @@ def test_the_count_is_kept_and_told_once_a_week(tmp_path):
 
 
 def test_every_body_reaction_is_one_the_avatar_has():
-    from nori.ui.avatar import Avatar
-    import inspect
+    from nori.ui.animation import CLIPS  # the moves the avatar has (they lived in Avatar.react before the state machine)
 
-    source = inspect.getsource(Avatar.react)
     for kind in (*BODY.values(), "glitch", "annoyed"):
-        assert f'"{kind}"' in source, kind
+        assert kind in CLIPS, kind
 
 
 def test_hidden_phrases_cost_nothing():

@@ -39,6 +39,7 @@ from ..assistant import State
 from ..avatar.rig import Rig
 from ..i18n import T
 from ..characters import Motion
+from .animation import Anim, Animator, clip_of, pose_for
 from .uistate import UiState, asleep, to_ui
 
 log = logging.getLogger("nori.avatar")
@@ -181,6 +182,11 @@ class Avatar(QWidget):
         self.animation = animation
         self.saving_power = False
         self._react: tuple[str, float, float] = ("", 0.0, 0.0)  # (kind, started, length): a short move for an event
+        # Which pose she is in and which short move may play (ui/animation.py): priorities and blending live there.
+        self.anim = Animator(lambda: _now())
+        self._music_off_at: float | None = None  # when the music stopped: "music paused" for a few seconds after
+        self._track = ""  # the title that plays, to notice a new one
+        self._boosted = False  # the timer runs faster than the state asks, for a short move
         self._clicks: list[float] = []
         self._next_act = _now() + 30.0
         self.music_on = False  # the media player plays (nori/ui/player.py): she listens along
@@ -277,10 +283,11 @@ class Avatar(QWidget):
             self._mood_eyes = (kind[5:], _now() + MOOD_EYES_S)
             self.update()
             return
-        length = {"timer": 1.8, "alarm": 2.2, "charge": 0.7, "click": 0.35, "land": 0.4, "annoyed": 1.2, "wake": 0.7,
-                  "settle": 0.9, "swap": 0.4, "glitch": 0.45, "roll": 1.4, "smirk": 1.4, "bounce": 1.2, "tie": 1.2,
-                  "stare": 2.0, "yawn": 1.8}.get(kind, 0.5)
-        self._react = (kind, _now(), length)
+        clip = self.anim.play(kind)
+        if clip is None:
+            return  # something more important is playing (an alarm is not cut short by a click): this one is dropped
+        self._react = (kind, _now(), clip.length)
+        self._apply_rate()  # a short move is drawn smoothly even when the state itself ticks slowly
         self.update()
 
     def _react_move(self, m: Motion, damp: float) -> tuple[float, float]:
@@ -308,7 +315,34 @@ class Avatar(QWidget):
             dy += math.sin(age / length * math.pi) * 5.0
         elif kind in ("charge", "click", "land", "wake"):  # one hop
             dy -= math.sin(math.pi * min(1.0, age / length)) * (12.0 if kind == "wake" else 9.0) * m.hop
+        elif kind in ("success", "track"):  # a nod: done / a new song
+            dy += math.sin(math.pi * age / length) * 6.0
+        elif kind == "fail":  # sinks a little after the shake of the error
+            dy += math.sin(math.pi * age / length) * 5.0
+        elif kind in ("called", "surprised"):  # a start: quick up, slower down
+            dy -= math.sin(math.pi * (age / length) ** 0.6) * (8.0 if kind == "called" else 12.0) * m.hop
+        elif kind == "happy":  # two small hops
+            dy -= abs(math.sin(age / length * 2 * math.pi)) * 9.0 * m.hop
+        elif kind == "confused":  # leans to one side and comes back (the tilt is in _react_tilt)
+            dx += math.sin(math.pi * age / length) * 6.0
         return dx * damp, dy * damp
+
+    def _react_tilt(self, damp: float) -> float:
+        """Degrees the current reaction leans the whole figure: the only "head" movement one picture allows."""
+        kind, started, length = self._react
+        age = _now() - started
+        if not kind or age >= length:
+            return 0.0
+        if kind == "confused":
+            return math.sin(math.pi * age / length) * 2.0 * damp
+        if kind == "track":
+            return math.sin(2 * math.pi * age / length) * 1.0 * damp
+        return 0.0
+
+    def _sync_pose(self) -> None:
+        """Tell the animator what she is doing now (the assistant's state and the music decide; see animation.pose_for)."""
+        ago = None if self._music_off_at is None else _now() - self._music_off_at
+        self.anim.set_pose(pose_for(self.ui_state.name.lower(), asleep(self.state), self.music_on, ago))
 
     def _opacity(self) -> float:
         """A character that is swapped in fades up; a glitch flickers."""
@@ -349,9 +383,12 @@ class Avatar(QWidget):
         if state is not self.state:
             if self.animation != "off" and asleep(self.state) != asleep(state):
                 self.react("settle" if asleep(state) else "wake")  # falling asleep and waking up are moves, not cuts
+            elif self.animation != "off" and self.state is State.WAITING and state is State.LISTENING:
+                self.react("called")  # she was called by her name (or clicked): a start before she leans in
             self._state_entered = _now()
             self._quirk_until = self._glance_until = 0.0  # a quirk never outlives idle
         self.state, self.ui_state = state, new
+        self._sync_pose()
         self._apply_rate()
         self.update()
 
@@ -376,14 +413,20 @@ class Avatar(QWidget):
     def flash(self, ok: bool) -> None:
         """A short pulse of the aura when a command finishes (ERROR itself is a state, not a flash)."""
         self._pulse_until, self._pulse_ok = _now() + 0.7, ok
+        if self.animation != "off" and not asleep(self.state):
+            self.react("success" if ok else "fail")  # a nod, or sinking a little: the result shows in her, not only the line
         self.update()
 
     def _apply_rate(self) -> None:
         if self.animation == "off":
             self._timer.stop()
             return
+        self._boosted = False
         if asleep(self.state):
             fps = 4
+        elif self.anim.clip() is not None and not self.saving_power:  # a short move: smooth for its second or so, then back (see _tick); not on a low battery
+            fps = 15 if self.animation == "reduced" else 30
+            self._boosted = True
         elif self.ui_state is UiState.IDLE:
             fps = 4 if self.saving_power else {"enhanced": 15, "full": 10}.get(self.animation, 5)
             if getattr(self, "music_on", False) and not self.saving_power and self.animation != "reduced":
@@ -393,6 +436,9 @@ class Avatar(QWidget):
         self._timer.start(int(1000 / fps))
 
     def _tick(self) -> None:
+        self._sync_pose()  # "music paused" becomes plain idle by the clock alone
+        if self._boosted and self.anim.clip() is None:
+            self._apply_rate()  # the short move is over: back to the state's own rate
         self._idle_act()
         self.color = _mix(self.color, COLORS[self.ui_state], 0.22)
         level = self.voice_level if self.ui_state is UiState.SPEAKING else self.mic_level
@@ -588,6 +634,10 @@ class Avatar(QWidget):
         dy = math.sin(now * 1.4) * 4.0 * m.breath * damp * calm if self.ui_state is UiState.IDLE else 0.0
         if self.ui_state is UiState.LISTENING:  # rises a little and stays up while she listens
             dy -= 6.0 * m.react * damp * min(1.0, since / (0.25 / max(0.5, m.react)))
+        else:  # ...and comes down over a moment when she stops, instead of dropping
+            dy -= 6.0 * m.react * damp * self.anim.weight(Anim.LISTENING)
+        if not reduced:  # while she works something out: a slow shift from side to side
+            dx += math.sin(now * 1.3) * 1.2 * m.tilt * damp * self.anim.weight(Anim.THINKING)
         if self.state is State.EXECUTING and since < 0.4:
             dy -= math.sin(math.pi * since / 0.4) * 16.0 * m.hop * damp
         if self.ui_state is UiState.ERROR and since < 0.45:
@@ -595,10 +645,12 @@ class Avatar(QWidget):
         rdx, rdy = self._react_move(m, damp)
         dx, dy = dx + rdx, dy + rdy
         tilt = math.sin(now * 0.55) * m.tilt if self.animation == "enhanced" and self.ui_state is UiState.IDLE else 0.0
-        if self.music_on and self.ui_state is UiState.IDLE:
+        tilt += self._react_tilt(damp)
+        music = self.anim.weight(Anim.MUSIC_LISTENING)  # fades in and out: she does not start or stop swaying in one frame
+        if music > 0.0:
             # She listens along: a nod on each beat of the local file (or a slow sway for an external player, whose
             # audio is never captured), in her own temperament (her hop and tilt), scaled by the intensity setting.
-            k = self.music_intensity * damp
+            k = self.music_intensity * damp * music
             nod = self._music_pulse
             sway = math.sin(now * 2.1)
             dy += -nod * 5.0 * m.hop * k + (abs(sway) * -1.5 * k if nod == 0 else 0.0)
@@ -612,7 +664,31 @@ class Avatar(QWidget):
         self.music_on = on
         self._music_pulse = pulse if on else 0.0
         if changed:
+            self._music_off_at = None if on else _now()
+            if not on:
+                self._track = ""
+            self._sync_pose()
             self._apply_rate()
+
+    def set_track(self, title: str) -> None:
+        """The player says which title plays. A new one while she listens along gets a short look and a nod; the first
+        one after silence does too. Not while she listens to the user, thinks or speaks."""
+        if not title or title == self._track:
+            return
+        self._track = title
+        if self.animation != "off" and self.anim.pose is Anim.MUSIC_LISTENING:
+            self.react("track")
+
+    @staticmethod
+    def _keep_inside(dx: float, tilt: float, height: float) -> tuple[float, float]:
+        """The shift and the lean of the figure, held to the room the window leaves at her sides (MOVE_SIDE canvas pixels).
+        Several moves can add up (the sway of the music, an alarm's shake, a lean): whatever the sum, the top of her head
+        stays inside the window. The lean is limited first, and the shift gets what room is left."""
+        room = MOVE_SIDE - 2.0
+        most = math.degrees(math.asin(min(1.0, room / max(1.0, height))))
+        tilt = max(-most, min(most, tilt))
+        left = max(0.0, room - height * math.sin(math.radians(abs(tilt))))
+        return max(-left, min(left, dx)), tilt
 
     def _scaled(self, file: str, factor: float) -> QPixmap:
         """A layer picture scaled once to its on-screen size (crisp, no per-frame resampling)."""
@@ -644,8 +720,7 @@ class Avatar(QWidget):
             eyes = "wide"  # the command is running: wide eyes while it runs (when the model has them)
         kind, started, length = self._react
         if moving and kind and _now() - started < length:
-            eyes = {"alarm": "wide", "annoyed": "angry", "roll": "angry", "smirk": "angry", "stare": "wide",
-                    "yawn": "sad"}.get(kind, eyes)
+            eyes = clip_of(kind).eyes or eyes  # the eye set that goes with the move (ui/animation.py)
         elif moving and not reduced and look_name == "idle" and self.saving_power and eyes is None:
             eyes = "sad"  # a low battery: tired eyes
         if moving and eyes is None and not sleeping and self._mood_eyes[0] and _now() < self._mood_eyes[1]:
@@ -659,6 +734,8 @@ class Avatar(QWidget):
             eye_dx += self._cursor_follow() * 9 * factor  # the eyes follow the mouse
         bounce = -min(1.0, level) * 20.0 * float(look.get("bounce", 0.0)) * (0.5 if reduced else 1.0) if moving else 0.0
         dx, dy, tilt = self._body_offset(now, moving, reduced, sleeping)
+        if rig.desk is not None:
+            dx, tilt = self._keep_inside(dx, tilt, rig.height)
         lift = max(dy + bounce, -self._max_rise)  # never so high that the gap above the desk shows
         if tilt:  # sway around the bottom centre, where the desk is
             p.translate(self.width() / 2, self.height() - BELOW_DESK)
