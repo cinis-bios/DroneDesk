@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushB
 
 from ..selfcheck import FAIL, LABEL, labels, OK, WARN, Check, report, verdict
 from ..i18n import T
-from .dialogs import STYLE
+from .dialogs import style
 
 COLOR = {OK: "#8ff5c2", WARN: "#ffcf6e", FAIL: "#ff9aae"}  # words, not marks: not every font has the glyphs
 
@@ -25,7 +25,7 @@ class SelfCheckDialog(QDialog):
         self.run = run
         self.checks: list[Check] = []
         self.setWindowTitle(T("Проверка готовности", "Readiness check"))
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(style())
         self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
         self.rows = QLabel()

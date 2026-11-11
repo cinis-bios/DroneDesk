@@ -21,26 +21,17 @@ from ..productivity.reminders import REPEAT_WORDS
 from .. import i18n
 from ..i18n import T
 REPEAT_WORDS_EN = {"daily": "every day", "weekdays": "on weekdays", "weekly": "every week", "monthly": "every month"}
-from .dialogs import STYLE
+from .dialogs import EmptyHint, accent, style
 
 CARD_STYLE = """
 QFrame#card { background: rgba(18, 14, 31, 238); border: 1px solid #4a3d70; border-radius: 12px; }
 QLabel { color: #ece6ff; font: 10pt "Segoe UI"; }
-QLabel#title { color: #8ff5c2; font: 600 8pt "Segoe UI"; }
+QLabel#title { color: #bd8dfb; font: 600 8pt "Segoe UI"; }
 QLabel#more { color: #9a90b8; font: 8pt "Segoe UI"; }
 QPushButton { background: #2a2045; color: #ece6ff; border: 1px solid #4a3d70; border-radius: 6px; padding: 3px 9px;
               font: 9pt "Segoe UI"; }
 QPushButton:hover { background: #352a58; }
 """
-EXTRA_STYLE = """
-QListWidget { background: #1c1630; color: #ece6ff; border: 1px solid #3a3058; border-radius: 6px; }
-QListWidget::item:selected { background: #352a58; }
-QTabWidget::pane { border: 1px solid #2e2648; border-radius: 8px; }
-QTabBar::tab { background: #1c1630; color: #bd8dfb; padding: 5px 12px; border-top-left-radius: 6px; border-top-right-radius: 6px; }
-QTabBar::tab:selected { background: #2a2045; color: #ece6ff; }
-"""
-
-
 def _when(moment: float) -> str:
     wall = dt.datetime.fromtimestamp(moment)
     today = dt.date.today()
@@ -61,6 +52,7 @@ class ReminderCard(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setStyleSheet(CARD_STYLE)
+        self._accent = "#bd8dfb"
         self.queue: list[tuple[int, str, str]] = []  # (id, text, related path)
         frame = QFrame(self)
         frame.setObjectName("card")
@@ -94,6 +86,14 @@ class ReminderCard(QWidget):
         self.anchor = QRect()
         self._auto_hide = QTimer(self, singleShot=True, timeout=self.hide)  # unanswered: it stays in the panel, the card goes
 
+    def restyle(self) -> None:
+        """The card lives as long as the app: its title takes the active drone's colour at each showing."""
+        if accent() != self._accent:
+            self.setStyleSheet(CARD_STYLE.replace(self._base_accent, accent()))
+            self._accent = accent()
+
+    _base_accent = "#bd8dfb"
+
     def push(self, reminder_id: int, text: str, related: str = "", anchor: QRect | None = None) -> None:
         self.queue = [q for q in self.queue if q[0] != reminder_id] + [(reminder_id, text, related)]
         if anchor is not None:
@@ -105,6 +105,7 @@ class ReminderCard(QWidget):
             self.hide()
             return
         rid, text, related = self.queue[-1]
+        self.restyle()
         # the card lives as long as the app: its words follow the language at each showing
         self.title.setText(T("Напоминание", "Reminder"))
         for button, ru, en in ((self.done_button, "Готово", "Done"), (self.snooze_button, "+10 мин", "+10 min"),
@@ -142,7 +143,7 @@ class _Panel(QDialog):
     def __init__(self, title: str) -> None:
         super().__init__(None)
         self.setWindowTitle(title)
-        self.setStyleSheet(STYLE + EXTRA_STYLE)
+        self.setStyleSheet(style())
         self.setMinimumWidth(460)
         self.layout_ = QVBoxLayout(self)
 
@@ -178,6 +179,8 @@ class RemindersPanel(_Panel):
                                                          (T("Отменить", "Cancel"), self._cancel))), T("Напоминания", "Reminders"))
         tabs.addTab(self._tab(self.tasks, self.buttons((T("Выполнено", "Done"), self._finish_task))), T("Задачи", "Tasks"))
         tabs.addTab(self._tab(self.history, None), T("История", "History"))
+        self._empty = [EmptyHint(self.pending, T("Напоминаний нет.", "No reminders.")), EmptyHint(self.tasks, T("Задач нет.", "No tasks.")),
+                       EmptyHint(self.history, T("Здесь будут выполненные и отменённые.", "Done and cancelled ones will be here."))]
         self.layout_.addWidget(tabs)
         self.layout_.addWidget(self.note(T("Напоминания показывает и говорит сама DroneDesk, пока она запущена. ", "DroneDesk shows and says the reminders herself while she runs. ") +
                                          T("Добавить: «напомни завтра в девять …», «каждый понедельник напоминай …».", "To add: “remind me tomorrow at 9 am to …”, “every monday at 9 am remind me to …”.")))
@@ -252,6 +255,7 @@ class MemoryPanel(_Panel):
         self.layout_.addWidget(self.enabled)
         self.items = QListWidget()
         self.layout_.addWidget(self.items)
+        self._empty = [EmptyHint(self.items, T("Пока ничего не запомнено. Скажите: «запомни, что …».", "Nothing remembered yet. Say: “remember that …”."))]
         self.layout_.addLayout(self.buttons((T("Папка проекта…", "Project folder…"), self._set_folder), (T("Удалить", "Delete"), self._delete),
                                             (T("Экспорт…", "Export…"), self._export), (T("Очистить всё", "Clear all"), self._clear)))
         self.layout_.addWidget(self.note(T("Здесь только то, что вы сами попросили запомнить. Пароли, коды и номера карт ", "Only what you asked her to remember is here. Passwords, codes and card numbers ") +

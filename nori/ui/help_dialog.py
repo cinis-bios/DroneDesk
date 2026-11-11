@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QDialog, QLabel, QPushButton, QScrollArea, QVBoxLa
 
 from .. import i18n
 from ..i18n import T
-from .dialogs import STYLE
+from .dialogs import style
 
 COMMANDS = (
     ("Программы и сайты", "открой ютуб · запусти браузер · закрой дискорд · открой папку загрузок"),
@@ -57,7 +57,7 @@ class HelpDialog(QDialog):
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(T("Что она умеет", "What she can do"))
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(style())
         self.resize(640, 560)
         layout = QVBoxLayout(self)
         rows = "".join(f'<p style="margin:0 0 8px 0"><b>{escape(title)}</b><br><span style="color:#cfc6ea">{escape(said)}</span></p>'

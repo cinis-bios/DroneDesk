@@ -73,3 +73,46 @@ def test_a_refusal_in_the_commands_editor_looks_like_one(tmp_path):
     d._save()
     assert d.note.property("role") == "note"
     assert d.table.verticalHeader().isHidden()
+
+
+def test_windows_take_the_active_drones_colour_and_keep_the_default_otherwise():
+    from nori.ui import dialogs
+
+    try:
+        assert dialogs.style() == dialogs.STYLE and dialogs.ACCENT in dialogs.menu_style()
+        dialogs.set_accent("#F2C230")
+        assert dialogs.accent() == "#f2c230"
+        assert "#f2c230" in dialogs.style() and dialogs.ACCENT not in dialogs.style() and "#f2c230" in dialogs.menu_style()
+        dialogs.set_accent("yellow")  # not a colour code: ignored, never a broken style sheet
+        assert dialogs.accent() == "#f2c230"
+    finally:
+        dialogs.set_accent(dialogs.ACCENT)
+
+
+def test_an_empty_list_says_so_and_stops_saying_it_when_filled():
+    from PySide6.QtWidgets import QListWidget
+
+    from nori.ui.dialogs import EmptyHint
+
+    QApplication.instance() or QApplication([])
+    items = QListWidget()
+    hint = EmptyHint(items, "Пока пусто.")
+    assert not hint.isHidden()
+    items.addItem("раз")
+    assert hint.isHidden()  # by itself: nobody has to remember to call refresh()
+    items.clear()
+    assert not hint.isHidden()
+
+
+def test_her_name_in_the_bubble_is_in_her_colour_but_meanings_keep_theirs():
+    from nori.ui.bubble import ACCENT, Bubble
+
+    QApplication.instance() or QApplication([])
+    bubble = Bubble()
+    bubble.kind = "reply"
+    assert bubble._tone() == ACCENT["reply"]  # no drone's colour known yet
+    bubble.set_accent("#f2c230")
+    assert bubble._tone() != ACCENT["reply"] and bubble._tone().red() > 200
+    for kind in ("error", "success", "heard", "diag"):
+        bubble.kind = kind
+        assert bubble._tone() == ACCENT[kind], kind

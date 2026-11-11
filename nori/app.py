@@ -45,6 +45,7 @@ from .brand import PRODUCT, TAGLINE, WAKE_NAME
 from .ui.avatar import Avatar
 from .ui.icons import app_icon
 from .ui.bubble import Bubble
+from .ui import dialogs as ui_dialogs
 from .ui.dialogs import SettingsDialog, AliasDialog, CommandsDialog
 from .ui.productivity_panels import ConnectionsPanel, MemoryPanel, ReminderCard, RemindersPanel
 from .productivity import setup as productivity_setup
@@ -540,11 +541,7 @@ class NoriApp:
 
     def _build_menu(self) -> None:
         menu = QMenu()
-        menu.setStyleSheet(
-            "QMenu { background: #160f26; color: #ece6ff; border: 1px solid #3a3058; padding: 4px; }"
-            "QMenu::item { padding: 6px 22px; border-radius: 6px; } QMenu::item:selected { background: #2e2450; }"
-            "QMenu::separator { height: 1px; background: #2e2648; margin: 4px 8px; }"
-        )
+        menu.setStyleSheet(ui_dialogs.menu_style())  # the same colours as the windows, in the active drone's accent
         hotkey = hotkey_label(self.settings.wake.hotkey)
         menu.addAction(T(f"Слушать ({hotkey})", f"Listen ({hotkey})"), self.assistant.activate)
         menu.addAction(T("Написать команду…", "Type a command…"), self._type_command)
@@ -761,11 +758,24 @@ class NoriApp:
             self.assistant.set_character(character)
         self.ai.persona = character.persona()
         self.bubble.name = character.display_name
+        self._apply_accent(character.id)
         self.avatar.set_motion(character.motion)
         if getattr(self, "player", None) is not None:
             self.player.set_character(character.id)
         self._follow_voice(character)
         return character
+
+    def _apply_accent(self, character_id: str) -> None:
+        """Her colour (media/theme.py: Uzi purple, the others gold) on everything that is hers on the screen: her name in
+        the bubble, the menu's ticks, and every window opened from now on."""
+        from .media.theme import accent_for
+
+        color = accent_for(character_id, self.settings.media.nori_accent)
+        ui_dialogs.set_accent(color)
+        self.bubble.set_accent(color)
+        menu = getattr(self, "menu", None)
+        if menu is not None:
+            menu.setStyleSheet(ui_dialogs.menu_style())
 
     def _follow_voice(self, character) -> None:
         """Her own voice: this drone's RVC model (the plain Piper voice when she has none). Returns at once; speech

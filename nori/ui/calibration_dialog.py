@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLa
 
 from ..config import Settings
 from ..i18n import T
-from .dialogs import STYLE
+from .dialogs import style
 
 TIMEOUT_S = 180  # an open window that nobody speaks to must not keep the microphone for ever
 # one colour per kind of attempt (no marks: not every font has the glyphs)
@@ -28,7 +28,7 @@ class NameCalibrationDialog(QDialog):
         super().__init__(parent)
         self.assistant, self.settings = assistant, settings
         self.setWindowTitle(T("Подобрать имя по голосу", "Tune her name to my voice"))
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(style())
         self.setMinimumWidth(480)
         layout = QVBoxLayout(self)
         self.head = QLabel()

@@ -27,6 +27,7 @@ LABEL_EN = {"heard": "You", "partial": "Hearing...", "error": "Error", "diag": "
 class Bubble(QWidget):
     MAX_W = 320
     name = "Нори"  # the active drone's name, set by the application
+    OWN = ("reply", "status")  # her own words: her name over them is in her colour
 
     def __init__(self) -> None:
         super().__init__(None)
@@ -44,6 +45,19 @@ class Bubble(QWidget):
         self._fade = QTimer(self, interval=30, timeout=self._fade_step)
         self._target = 0.0
         self.held = False  # while NORI talks the text stays up, however long the answer is
+        self.accent: QColor | None = None  # the active drone's colour (set_accent); None: the neutral ones above
+
+    def set_accent(self, color: str) -> None:
+        tone = QColor(color)
+        self.accent = tone if tone.isValid() else None
+        self.update()
+
+    def _tone(self) -> QColor:
+        """The colour of the label and the rim. What she says herself carries her colour; what was heard, a success, an
+        error and the hearing check keep theirs, because there the colour is the meaning."""
+        if self.accent is not None and self.kind in self.OWN:
+            return QColor(self.accent).lighter(118)  # lifted a little: a label of 8 pt on a dark panel
+        return ACCENT.get(self.kind, ACCENT["status"])
 
     def hold(self, on: bool) -> None:
         """Keep the bubble up while she is speaking; when she stops, let it fade a few seconds later."""
@@ -120,7 +134,7 @@ class Bubble(QWidget):
         path = QPainterPath()
         path.addRoundedRect(rect, 14, 14)
         p.fillPath(path, QColor(16, 12, 28, 235))
-        accent = ACCENT.get(self.kind, ACCENT["status"])
+        accent = self._tone()
         border = QColor(accent)
         border.setAlpha(120)
         p.setPen(QPen(border, 1.2))

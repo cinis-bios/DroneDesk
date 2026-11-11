@@ -52,3 +52,14 @@ def _russian_unless_told(monkeypatch):
     i18n.set_language("ru", "auto")
     yield
     i18n.set_language("ru", "auto")
+
+
+@pytest.fixture(autouse=True)
+def _default_window_colour():
+    """The windows' accent is one module-wide state (nori/ui/dialogs.py) that the application sets to the active drone's
+    colour. A test that builds the application must not leave Uzi's purple behind for the next one."""
+    from nori.ui import dialogs
+
+    dialogs.set_accent(dialogs.ACCENT)
+    yield
+    dialogs.set_accent(dialogs.ACCENT)

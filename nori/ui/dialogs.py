@@ -91,6 +91,87 @@ QSlider::handle:horizontal:hover {{ background: #d3b3ff; }}
 QToolTip {{ background: {RAISED}; color: {TEXT}; border: 1px solid {EDGE}; padding: 4px 6px; }}
 """
 
+MENU_STYLE = f"""
+QMenu {{ background: #160f26; color: {TEXT}; border: 1px solid {EDGE}; padding: 4px; }}
+QMenu::item {{ padding: 6px 22px 6px 10px; border-radius: 6px; }}
+QMenu::item:selected {{ background: {BUTTON_HOVER}; }}
+QMenu::item:disabled {{ color: #6f6690; }}
+QMenu::separator {{ height: 1px; background: {EDGE_SOFT}; margin: 4px 8px; }}
+QMenu::indicator {{ width: 14px; height: 14px; margin-left: 6px; border: 1px solid {EDGE}; border-radius: 4px; }}
+QMenu::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url({_ASSETS}/check.png); }}
+QMenu::right-arrow {{ width: 12px; height: 12px; margin-right: 6px; }}
+"""
+
+_accent = ACCENT  # the active drone's colour (media/theme.py); the application sets it when she changes
+
+
+def set_accent(color: str) -> None:
+    """The colour of what is chosen, focused or a title in every window opened from now on: the active drone's."""
+    global _accent
+    if isinstance(color, str) and len(color) == 7 and color.startswith("#") and all(c in "0123456789abcdefABCDEF" for c in color[1:]):
+        _accent = color.lower()
+
+
+def accent() -> str:
+    return _accent
+
+
+def _in_accent(sheet: str) -> str:
+    if _accent == ACCENT:
+        return sheet
+    from PySide6.QtGui import QColor
+
+    return sheet.replace("#d3b3ff", QColor(_accent).lighter(125).name()).replace(ACCENT, _accent)
+
+
+def style() -> str:
+    """The shared look in the active drone's colour. Windows take it when they open (an open one keeps its colour)."""
+    return _in_accent(STYLE)
+
+
+def menu_style() -> str:
+    return _in_accent(MENU_STYLE)
+
+
+class EmptyHint(QLabel):
+    """What an empty list or table says instead of being a blank box: one quiet line in its middle.
+    `refresh()` after the view was filled shows or hides it."""
+
+    def __init__(self, view, text: str) -> None:
+        super().__init__(text, view.viewport())
+        self.view = view
+        self.setAlignment(Qt.AlignCenter)
+        self.setWordWrap(True)
+        self.setProperty("role", "note")
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        view.viewport().installEventFilter(self)
+        model = view.model()
+        if model is not None:  # it follows the list by itself: filled, emptied, cleared
+            for signal in (model.rowsInserted, model.rowsRemoved, model.modelReset):
+                signal.connect(self._changed)  # a slot of this label: Qt drops the connection when it is deleted
+        self.refresh()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if event.type() == event.Type.Resize:
+            self._fit()
+        return False
+
+    def _fit(self) -> None:
+        area = self.view.viewport().rect()
+        self.setGeometry(area.adjusted(16, 8, -16, -8))
+
+    def _changed(self, *_args) -> None:
+        self.refresh()
+
+    def refresh(self) -> None:
+        try:
+            model = self.view.model()
+            self.setVisible(model is None or model.rowCount() == 0)
+            self._fit()
+        except RuntimeError:  # the window is being closed: the list is gone before its label
+            pass
+
+
 AI_STATUS_EN = {"ready": "Ready", "not_installed": "Model not installed", "unavailable": "Ollama is not running",
                 "unknown": "Not checked", "loading": "Loading", "error": "Error"}
 AI_STATUS = {
@@ -114,7 +195,7 @@ class SettingsDialog(QDialog):
     def __init__(self, settings: Settings, microphones: list[str], voice_status: str, ai_check, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(T("Настройки DroneDesk", "DroneDesk settings"))
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(style())
         self.setMinimumWidth(460)
         self.settings = settings
         self._ai_check = ai_check
@@ -412,7 +493,7 @@ class AliasDialog(QDialog):
     def __init__(self, store: AliasStore, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(T("Мои названия", "My names"))
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(style())
         self.resize(520, 360)
         self.store = store
         layout = QVBoxLayout(self)
@@ -440,6 +521,7 @@ class AliasDialog(QDialog):
         row.addStretch(1)
         row.addWidget(close)
         layout.addLayout(row)
+        self.empty = EmptyHint(self.table, T("Пока ни одного названия.", "No names yet."))
         self._fill()
 
     def _fill(self) -> None:
@@ -448,6 +530,7 @@ class AliasDialog(QDialog):
         for i, alias in enumerate(aliases):
             self.table.setItem(i, 0, QTableWidgetItem(alias.name))
             self.table.setItem(i, 1, QTableWidgetItem(f"{alias.label}  ({alias.value})"))
+        self.empty.refresh()
 
     def _delete(self) -> None:
         row = self.table.currentRow()
@@ -473,7 +556,7 @@ class CommandsDialog(QDialog):
     def __init__(self, store: CustomStore, check, parent=None) -> None:
         super().__init__(parent)
         self.setWindowTitle(T("Мои команды", "My commands"))
-        self.setStyleSheet(STYLE)
+        self.setStyleSheet(style())
         self.resize(560, 480)
         self.store, self.check = store, check
         self._editing = ""  # the phrase of the command in the fields, "" = a new one
@@ -521,6 +604,7 @@ class CommandsDialog(QDialog):
         row.addStretch(1)
         row.addWidget(close)
         layout.addLayout(row)
+        self.empty = EmptyHint(self.table, T("Пока ни одной своей команды. Впишите фразу и шаги ниже.", "No commands of your own yet. Type a phrase and its steps below."))
         self._fill()
 
     def _fill(self) -> None:
@@ -532,6 +616,7 @@ class CommandsDialog(QDialog):
             self.table.setItem(i, 1, QTableWidgetItem(" → ".join(command.steps)))
         self.table.clearSelection()
         self.table.blockSignals(False)
+        self.empty.refresh()
 
     def _picked(self) -> None:
         row = self.table.currentRow()
