@@ -150,7 +150,7 @@ class _Panel(QDialog):
     def note(text: str) -> QLabel:
         label = QLabel(text)
         label.setWordWrap(True)
-        label.setStyleSheet("color: #9a90b8; font-size: 9pt;")
+        label.setProperty("role", "note")  # the shared look (dialogs.STYLE)
         return label
 
     @staticmethod

@@ -19,18 +19,76 @@ from ..i18n import T
 from ..commands.custom import MAX_STEPS, CustomStore
 from ..memory import AliasStore
 
-STYLE = """
-QDialog { background: #120e1f; color: #ece6ff; }
-QLabel, QCheckBox, QGroupBox { color: #ece6ff; font-size: 10pt; }
-QGroupBox { border: 1px solid #2e2648; border-radius: 10px; margin-top: 14px; padding: 10px 8px 8px 8px; }
-QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 4px; color: #bd8dfb; }
-QLineEdit, QComboBox { background: #1c1630; color: #ece6ff; border: 1px solid #3a3058; border-radius: 6px; padding: 4px 6px; }
-QPushButton { background: #2a2045; color: #ece6ff; border: 1px solid #4a3d70; border-radius: 6px; padding: 5px 12px; }
-QPushButton:hover { background: #352a58; }
-QTableWidget { background: #1c1630; color: #ece6ff; gridline-color: #2e2648; border: 1px solid #3a3058; }
-QHeaderView::section { background: #241c3c; color: #bd8dfb; border: none; padding: 4px; }
-QSlider::groove:horizontal { height: 4px; background: #3a3058; border-radius: 2px; }
-QSlider::handle:horizontal { background: #bd8dfb; width: 14px; margin: -6px 0; border-radius: 7px; }
+# One look for every window with controls (settings, lists, panels, the help). The tokens: what each colour is for.
+BG, SURFACE, RAISED = "#120e1f", "#1c1630", "#241c3c"  # the window, a field or a list, a header or a pressed thing
+EDGE, EDGE_SOFT = "#3a3058", "#2e2648"  # the outline of something you can type or click in; a group's frame
+TEXT, DIM, ACCENT = "#ece6ff", "#9a90b8", "#bd8dfb"  # words; notes and hints; what is chosen, focused or a title
+BUTTON, BUTTON_HOVER, BUTTON_EDGE = "#2a2045", "#352a58", "#4a3d70"
+DANGER = "#ff8fa3"  # why something could not be done
+_ASSETS = (Path(__file__).parent / "assets").as_posix()
+
+STYLE = f"""
+QDialog {{ background: {BG}; color: {TEXT}; }}
+QLabel, QCheckBox, QGroupBox, QRadioButton {{ color: {TEXT}; font-size: 10pt; }}
+QLabel[role="note"] {{ color: {DIM}; font-size: 9pt; }}
+QLabel[role="error"] {{ color: {DANGER}; }}
+QLabel:disabled, QCheckBox:disabled {{ color: #6f6690; }}
+QGroupBox {{ border: 1px solid {EDGE_SOFT}; border-radius: 10px; margin-top: 14px; padding: 10px 8px 8px 8px; }}
+QGroupBox::title {{ subcontrol-origin: margin; left: 12px; padding: 0 4px; color: {ACCENT}; }}
+
+QScrollArea, QScrollArea > QWidget > QWidget {{ background: transparent; border: none; }}
+QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: {EDGE}; border-radius: 3px; min-height: 28px; }}
+QScrollBar::handle:vertical:hover {{ background: {BUTTON_EDGE}; }}
+QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
+QScrollBar::handle:horizontal {{ background: {EDGE}; border-radius: 3px; min-width: 28px; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
+
+QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextEdit {{
+    background: {SURFACE}; color: {TEXT}; border: 1px solid {EDGE}; border-radius: 6px; padding: 4px 6px;
+    selection-background-color: {BUTTON_EDGE}; selection-color: {TEXT}; }}
+QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus, QTextEdit:focus {{ border-color: {ACCENT}; }}
+QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{ color: #6f6690; border-color: {EDGE_SOFT}; }}
+QComboBox::drop-down {{ border: none; width: 24px; }}
+QComboBox::down-arrow {{ image: url({_ASSETS}/down.png); width: 12px; height: 12px; }}
+QComboBox QAbstractItemView {{ background: {SURFACE}; color: {TEXT}; border: 1px solid {EDGE}; outline: none;
+    selection-background-color: {BUTTON_HOVER}; selection-color: {TEXT}; }}
+QSpinBox::up-button, QSpinBox::down-button {{ border: none; background: transparent; width: 20px; }}
+QSpinBox::up-arrow {{ image: url({_ASSETS}/up.png); width: 12px; height: 12px; }}
+QSpinBox::down-arrow {{ image: url({_ASSETS}/down.png); width: 12px; height: 12px; }}
+
+QCheckBox {{ spacing: 8px; }}
+QCheckBox::indicator {{ width: 16px; height: 16px; border: 1px solid {BUTTON_EDGE}; border-radius: 4px; background: {SURFACE}; }}
+QCheckBox::indicator:hover {{ border-color: {ACCENT}; }}
+QCheckBox::indicator:checked {{ background: {ACCENT}; border-color: {ACCENT}; image: url({_ASSETS}/check.png); }}
+QCheckBox::indicator:disabled {{ border-color: {EDGE_SOFT}; background: {BG}; }}
+
+QPushButton {{ background: {BUTTON}; color: {TEXT}; border: 1px solid {BUTTON_EDGE}; border-radius: 6px; padding: 5px 12px; }}
+QPushButton:hover {{ background: {BUTTON_HOVER}; }}
+QPushButton:pressed {{ background: {RAISED}; }}
+QPushButton:focus {{ border-color: {ACCENT}; }}
+QPushButton:default {{ border-color: {ACCENT}; }}
+QPushButton:disabled {{ color: #6f6690; border-color: {EDGE_SOFT}; }}
+
+QTableWidget, QListWidget {{ background: {SURFACE}; color: {TEXT}; gridline-color: {EDGE_SOFT}; border: 1px solid {EDGE};
+    border-radius: 6px; outline: none; }}
+QTableWidget::item:selected, QListWidget::item:selected {{ background: {BUTTON_HOVER}; color: {TEXT}; }}
+QHeaderView {{ background: {RAISED}; }}
+QHeaderView::section {{ background: {RAISED}; color: {ACCENT}; border: none; padding: 6px 8px; }}
+QTableWidget::item {{ padding: 2px 8px; }}
+QTableCornerButton::section {{ background: {RAISED}; border: none; }}
+
+QTabWidget::pane {{ border: 1px solid {EDGE_SOFT}; border-radius: 8px; }}
+QTabBar::tab {{ background: {SURFACE}; color: {ACCENT}; padding: 5px 12px; border-top-left-radius: 6px; border-top-right-radius: 6px; }}
+QTabBar::tab:selected {{ background: {BUTTON}; color: {TEXT}; }}
+
+QSlider::groove:horizontal {{ height: 4px; background: {EDGE}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {BUTTON_EDGE}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ background: {ACCENT}; width: 14px; margin: -6px 0; border-radius: 7px; }}
+QSlider::handle:horizontal:hover {{ background: #d3b3ff; }}
+
+QToolTip {{ background: {RAISED}; color: {TEXT}; border: 1px solid {EDGE}; padding: 4px 6px; }}
 """
 
 AI_STATUS_EN = {"ready": "Ready", "not_installed": "Model not installed", "unavailable": "Ollama is not running",
@@ -279,7 +337,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(media)
 
         note = QLabel(T("Микрофон и горячая клавиша применяются после перезапуска DroneDesk.", "The microphone and the hotkey apply after DroneDesk restarts."))
-        note.setStyleSheet("color: #9a90b8; font-size: 9pt;")
+        note.setProperty("role", "note")
         outer.addWidget(note)
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Save).setText(T("Сохранить", "Save"))
@@ -366,6 +424,9 @@ class AliasDialog(QDialog):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.verticalHeader().hide()  # row numbers say nothing here
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.table.setShowGrid(False)
         layout.addWidget(self.table)
         row = QHBoxLayout()
         delete = QPushButton(T("Удалить", "Delete"))
@@ -431,6 +492,9 @@ class CommandsDialog(QDialog):
         self.table.setSelectionMode(QAbstractItemView.SingleSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.itemSelectionChanged.connect(self._picked)
+        self.table.verticalHeader().hide()
+        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        self.table.setShowGrid(False)
         layout.addWidget(self.table, 1)
         self.phrase = QLineEdit()
         self.phrase.setPlaceholderText(T("Фраза, например: рабочий режим", "The phrase, for example: work mode"))
@@ -441,6 +505,7 @@ class CommandsDialog(QDialog):
         layout.addWidget(self.steps)
         self.note = QLabel("")
         self.note.setWordWrap(True)
+        self.note.setProperty("role", "note")
         layout.addWidget(self.note)
         row = QHBoxLayout()
         self.save_button = QPushButton(T("Сохранить", "Save"))
@@ -486,8 +551,14 @@ class CommandsDialog(QDialog):
         self.note.setText("")
         self.phrase.setFocus()
 
+    def _note(self, text: str, error: bool = False) -> None:
+        self.note.setProperty("role", "error" if error else "note")
+        self.note.style().unpolish(self.note)  # the colour follows the property
+        self.note.style().polish(self.note)
+        self.note.setText(text)
+
     def _say(self, russian: str) -> None:
-        self.note.setText(i18n.localize(russian) or "This command can't be saved as it is.")
+        self._note(i18n.localize(russian) or "This command can't be saved as it is.", error=True)
 
     def _save(self) -> None:
         phrase = self.phrase.text().strip()
@@ -499,11 +570,11 @@ class CommandsDialog(QDialog):
         try:
             self.store.save(phrase, steps, replaces=self._editing)
         except (OSError, ValueError):
-            self.note.setText(T("Не удалось сохранить команду.", "The command could not be saved."))
+            self._note(T("Не удалось сохранить команду.", "The command could not be saved."), error=True)
             return
         self._fill()
         self._new()
-        self.note.setText(T(f"Сохранила. Скажите: «{phrase}».", f"Saved. Say: “{phrase}”."))
+        self._note(T(f"Сохранила. Скажите: «{phrase}».", f"Saved. Say: “{phrase}”."))
 
     def _delete(self) -> None:
         if not self._editing:
@@ -513,7 +584,7 @@ class CommandsDialog(QDialog):
             try:
                 self.store.remove(name)
             except OSError:
-                self.note.setText(T("Не удалось сохранить изменения.", "The change could not be saved."))
+                self._note(T("Не удалось сохранить изменения.", "The change could not be saved."), error=True)
                 return
             self._fill()
             self._new()

@@ -44,3 +44,32 @@ def test_the_window_is_not_taller_than_the_screen(tmp_path, monkeypatch):
     d = dialog(Settings())
     area = d.screen().availableGeometry()
     assert d.height() <= area.height()
+
+
+def test_the_shared_style_covers_every_kind_of_control_the_windows_use():
+    """Found on the screen (phase 8): a control the style did not name fell back to the grey system look inside a violet
+    window (the scrolling area of the settings, the number box, the steps field, the row numbers of the tables)."""
+    from pathlib import Path
+
+    from nori.ui import dialogs
+
+    for control in ("QScrollArea", "QScrollBar", "QSpinBox", "QPlainTextEdit", "QCheckBox::indicator", "QListWidget",
+                    "QTableCornerButton", "QComboBox QAbstractItemView", "QTabBar::tab", "QToolTip", ":focus", ":disabled"):
+        assert control in dialogs.STYLE, control
+    for name in ("check.png", "check@2x.png", "down.png", "up.png"):  # the pictures the style points at exist
+        assert name.split("@")[0].split(".")[0] in dialogs.STYLE and (Path(dialogs.__file__).parent / "assets" / name).is_file(), name
+
+
+def test_a_refusal_in_the_commands_editor_looks_like_one(tmp_path):
+    from nori.commands.custom import CustomStore
+    from nori.ui.dialogs import CommandsDialog
+
+    QApplication.instance() or QApplication([])
+    d = CommandsDialog(CustomStore(tmp_path / "c.json"), lambda phrase, steps, replaces: "" if steps else "Нужен хотя бы один шаг.")
+    d.phrase.setText("вечер")
+    d._save()
+    assert d.note.property("role") == "error" and d.note.text()
+    d.steps.setPlainText("громкость 10")
+    d._save()
+    assert d.note.property("role") == "note"
+    assert d.table.verticalHeader().isHidden()
