@@ -637,6 +637,16 @@ class Assistant:
             return
         self._announce(text)
 
+    def greet(self, text: str) -> bool:
+        """Her greeting when she steps out of the intro (ui/intro.py): said in her voice, unless quiet mode is on or she
+        is in the middle of something. Not a command; the bubble is the application's. True: it is being said."""
+        if not text or self.settings.voice.quiet or self._speech_busy() or self._generating:
+            return False
+        if self.state not in (State.SLEEPING, State.WAITING, State.OFF):
+            return False
+        self._speak(text)
+        return True
+
     def _announce(self, text: str) -> None:
         """Words she was asked to say at a set time. Not a command: it opens no microphone and changes nothing she waits
         for. From sleep she says it and goes back to sleep; while she is busy it is queued behind what she is saying."""

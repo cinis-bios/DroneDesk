@@ -101,6 +101,7 @@ def nori(tmp_path, monkeypatch):
     monkeypatch.setattr(module, "_setup_logging", lambda: tmp_path)
     settings = module.Settings()
     settings.ui.intro_seen = True
+    settings.ui.intro_on_start = False  # the short intro has its own test (test_intro_characters.py)
     settings.ui.character = "uzi"
     settings.media.folders = [str(tmp_path / "Media")]  # never the user's own folders
     settings.media.show_external = False  # nor the Windows media sessions of this computer

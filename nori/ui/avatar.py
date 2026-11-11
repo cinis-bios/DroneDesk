@@ -706,6 +706,13 @@ class Avatar(QWidget):
             self._pix[file] = cached
         return cached
 
+    def canvas_on_screen(self) -> tuple[QPointF, float] | None:
+        """Where her canvas starts on the screen and its scale, for the intro's flight to this very place (ui/intro.py).
+        None: no layered character is loaded (the drawn placeholder or the user's own picture)."""
+        if self.rig is None or self.uses_custom_portrait:
+            return None
+        return QPointF(self.frameGeometry().topLeft()) + self._origin, self._factor
+
     def _draw_rig(self, p: QPainter, now: float, level: float, moving: bool, reduced: bool, sleeping: bool) -> None:
         rig = self.rig
         assert rig is not None

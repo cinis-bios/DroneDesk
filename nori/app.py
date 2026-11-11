@@ -323,8 +323,13 @@ class NoriApp:
         threading.Thread(target=self._background_start, name="nori-start", daemon=True).start()
         self._apply_drone(self.assistant.character.id, load_avatar=False)
         self._intro = None
+        self._voice_loaded = False  # her greeting in the intro is said only once the voice is there
+        self.bridge.voice_ready.connect(lambda: setattr(self, "_voice_loaded", True))
         if not self.settings.ui.intro_seen:  # the first start: the intro and the choice of a drone (the models load meanwhile)
             QTimer.singleShot(200, lambda: self._show_intro(skip_title=False))
+        elif self.settings.ui.intro_on_start and self.settings.ui.animation not in ("reduced", "off"):
+            self.avatar.hide()  # she arrives with the short intro, not before it
+            QTimer.singleShot(0, lambda: self._show_intro(skip_title=False, short=True))
         if self.listener is not None:
             self.listener.start()
 
@@ -680,8 +685,9 @@ class NoriApp:
         if announce:
             self._on_bubble(f"Теперь это {name}.", "status")
 
-    def _show_intro(self, skip_title: bool) -> None:
-        """The fullscreen intro and "SELECT YOUR DRONE". Only one at a time; the avatar hides meanwhile."""
+    def _show_intro(self, skip_title: bool, short: bool = False) -> None:
+        """The fullscreen intro and "SELECT YOUR DRONE" (short: the few seconds of every later start, no selection).
+        Only one at a time; the avatar hides meanwhile and the intro's figure lands exactly where it is drawn."""
         if self._intro is not None:
             self._intro.raise_()
             self._intro.activateWindow()
@@ -692,28 +698,52 @@ class NoriApp:
         rigs = {c.id: (Rig.load(data_dir() / "avatar" / c.avatar) if c.avatar else None) for c in ROSTER}
         try:
             intro = Intro(ROSTER, rigs, self.assistant.character.id, reduced=self.settings.ui.animation in ("reduced", "off"),
-                          credit=ART_CREDIT, skip_title=skip_title)
+                          credit=ART_CREDIT, skip_title=skip_title, short=short)
         except Exception:  # noqa: BLE001 - the intro is a nicety: without it the desktop avatar stays as it was
             log.exception("intro could not start")
             self._end_intro()
             return
         self._intro = intro
+        self._intro_line = ""
+        self._aim_intro()
+        intro.activating.connect(self._on_drone_activating)
         intro.chosen.connect(self._on_drone_chosen)
         intro.closed_without_choice.connect(self._end_intro)
         intro.destroyed.connect(lambda *_: setattr(self, "_intro", None))
         self.avatar.hide()
         self.bubble.hide()
+        self._player_hidden_for_intro = self.player is not None and self.player.isVisible()
+        if self._player_hidden_for_intro:
+            self.player.hide()  # the player belongs next to her: it comes back when she is on the desktop
         intro.show()
         intro.raise_()
         intro.activateWindow()
         intro.setFocus()
 
-    def _on_drone_chosen(self, character_id: str) -> None:
-        from .characters import BY_ID
+    def _aim_intro(self) -> None:
+        """Tell the intro where the desktop avatar draws her now (it changes with the drone: each has her own canvas)."""
+        if self._intro is not None:
+            place = self.avatar.canvas_on_screen()
+            self._intro.set_target(*place) if place else self._intro.set_target(None)
 
+    def _on_drone_activating(self, character_id: str) -> None:
+        """The choice is made and she is stepping out: she is loaded behind the intro (the avatar stays hidden) and
+        says her greeting in her own voice, if the voice is there. The bubble with the same words follows at the end."""
         character = self._apply_drone(character_id)
+        self.avatar.hide()
+        self._aim_intro()
+        self._intro_line = self.assistant.hidden.switch_line().text or character.line("greeting", "Привет!")
+        if self._voice_loaded:
+            self.assistant.greet(self._intro_line)
+
+    def _on_drone_chosen(self, character_id: str) -> None:
+        line = getattr(self, "_intro_line", "")
+        if self.assistant.character.id != character_id:  # the flight was cut short before she was loaded
+            character = self._apply_drone(character_id)
+            line = line or self.assistant.hidden.switch_line().text or character.line("greeting", "Привет!")
         self._end_intro()
-        self._on_bubble(self.assistant.hidden.switch_line().text or character.line("greeting", "Привет!"), "status")
+        if line:
+            self._on_bubble(line, "status")
 
     def _apply_drone(self, character_id: str, load_avatar: bool = True):
         """One place for a change of drone (intro, menu, voice): her avatar and motion, the name she answers to,
@@ -763,6 +793,10 @@ class NoriApp:
         self.settings.save()
         self.avatar.show()
         self.bubble.reposition(self.avatar.frameGeometry())
+        if getattr(self, "_player_hidden_for_intro", False) and self.player is not None:
+            self._player_hidden_for_intro = False
+            self.player.show()
+            self.player.follow_avatar()
 
     def _about(self) -> None:
         if i18n.en():

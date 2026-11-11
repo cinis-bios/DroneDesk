@@ -200,6 +200,9 @@ class SettingsDialog(QDialog):
         self.on_top = QCheckBox(T("Поверх всех окон", "Always on top"))
         self.on_top.setChecked(settings.ui.always_on_top)
         form.addRow(self.on_top)
+        self.intro_on_start = QCheckBox(T("Короткая заставка при запуске", "Short intro at startup"))
+        self.intro_on_start.setChecked(settings.ui.intro_on_start)
+        form.addRow(self.intro_on_start)
         self.easter_eggs = QCheckBox(T("Пасхалки (секретные фразы, реакция на частые клики)", "Easter eggs (secret phrases, reactions to many clicks)"))
         self.easter_eggs.setChecked(settings.ui.easter_eggs)
         form.addRow(self.easter_eggs)
@@ -316,6 +319,7 @@ class SettingsDialog(QDialog):
         s.calendar.ics = [part.strip() for part in self.ics.text().split(",") if part.strip()]
         s.ui.animation = self.animation.currentData()
         s.ui.always_on_top = self.on_top.isChecked()
+        s.ui.intro_on_start = self.intro_on_start.isChecked()
         s.ui.easter_eggs = self.easter_eggs.isChecked()
         s.ui.idle_remarks = self.idle_remarks.isChecked()
         s.ui.idle_voice = self.idle_voice.isChecked()
