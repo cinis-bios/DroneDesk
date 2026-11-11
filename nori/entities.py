@@ -82,6 +82,7 @@ class EntityStore:
         self.path = path
         self._seed = seed
         self._mtime = -1.0
+        self._library: tuple[Entity, ...] = ()  # artists of the user's music folders (set_library): this run only
         self.entities: list[Entity] = list(seed)
         self._reload()
 
@@ -98,7 +99,8 @@ class EntityStore:
         if mtime == self._mtime:
             return
         self._mtime = mtime
-        merged = {e.name.lower(): e for e in self._seed}
+        merged = {e.name.lower(): e for e in self._library}
+        merged.update({e.name.lower(): e for e in self._seed})  # a seeded name keeps its spellings
         if mtime:
             try:
                 raw = json.loads(self.path.read_text(encoding="utf-8"))
@@ -111,6 +113,14 @@ class EntityStore:
             except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
                 log.error("entities file unreadable (%s); using the built-in names", error)
         self.entities = list(merged.values())
+
+    def set_library(self, artists: list[str]) -> None:
+        """The artists of the user's own music folders become known names: "включи эй джей диспирито" can then be
+        matched by sound to "AJ DiSpirito" like a seeded name. Kept in memory only; the user's file is not touched and
+        still wins (its spellings extend the name)."""
+        self._library = tuple(Entity(name, "artist") for name in artists if name.strip())
+        self._mtime = -1.0
+        self._reload()
 
     def add(self, name: str, kind: str, alias: str) -> None:
         """Remember one more spelling of an entity (written to the user's file; names only)."""

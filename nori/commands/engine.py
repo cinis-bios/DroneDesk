@@ -22,6 +22,7 @@ from typing import Any, Callable, Protocol
 from .. import i18n
 from . import english
 from .context import ActionContext
+from .custom import MAX_PHRASE, MAX_STEPS
 from .intent import simplify
 from .normalize import normalize
 from .outcomes import Ask, Call, Compound, NoMatch, Outcome, Plan, Reply  # noqa: F401 - the outcomes are imported from here everywhere
@@ -62,6 +63,7 @@ class Engine(ProductivityRules, WorkspaceRules):
         self.entities = None  # entities.EntityStore: known names, set by the application (see entities.py)
         self.music = music  # where "включи <песню>" goes: "yandex" (the app on this PC) or "youtube"
         self.context = ActionContext(clock)  # what she did a moment ago (commands/context.py): "теперь найди…", "включи первый"
+        self.custom = None  # custom.CustomStore: the user's own phrases, set by the application (see commands/custom.py)
         self._following = False
         self._rules: list[tuple[str, Callable[[str], Outcome | None]]] = [
             ("assistant.stop", self._stop),
@@ -172,9 +174,68 @@ class Engine(ProductivityRules, WorkspaceRules):
                        "system.power_cancel", "memory.forget_all", "notes.clear"})
 
     def match(self, raw: str) -> Outcome:
+        own = self._custom(raw)
+        if own is not None:
+            return own
         if i18n.en():
             return self._english(raw)
         return self._match_russian(raw)
+
+    # ------------------------------------------------------------- the user's own commands (commands/custom.py)
+
+    def _custom(self, raw: str) -> Outcome | None:
+        """The user's own phrase, said exactly: its steps, each read by the ordinary rules. In either language."""
+        if self.custom is None:
+            return None
+        command = self.custom.find(raw, simplify(raw), english.normalize_en(raw))
+        if command is None:
+            return None
+        calls: list[Call] = []
+        for step in command.steps:
+            call = self._custom_step(step)
+            if call is None:
+                return Reply("Один из шагов этой команды я больше не понимаю. Поправь её в списке своих команд.", ok=False)
+            calls.append(call)
+        return calls[0] if len(calls) == 1 else Compound(calls)
+
+    def _custom_step(self, step: str) -> Call | None:
+        """One step as a tool call, or None: only a plain command counts. Not a question, not a command to her
+        herself ("спи", "стоп"), not one of those that always go alone with their own confirmation."""
+        readings = [simplify(step)]
+        ru = english.to_russian(step)
+        if ru:
+            readings.append(simplify(ru))
+        for text in readings:
+            if not text:
+                continue
+            outcome = self._single(text)
+            if isinstance(outcome, Call) and outcome.tool not in self._SOLO and not outcome.tool.startswith("assistant."):
+                return outcome
+        return None
+
+    def check_custom(self, phrase: str, steps: list[str], replaces: str = "") -> str:
+        """Why this command cannot be saved (in Russian, for the editor), or "" when it can."""
+        key = normalize(phrase)
+        if len(key) < 3:
+            return "Фраза слишком короткая."
+        if len(phrase.strip()) > MAX_PHRASE:
+            return f"Фраза длиннее {MAX_PHRASE} знаков."
+        if self.custom is not None and normalize(replaces) != key and self.custom.find(phrase) is not None:
+            return "Такая фраза уже есть."
+        built_in = self._single(simplify(phrase), guess=False) if simplify(phrase) else None
+        if isinstance(built_in, Call) and (built_in.tool in self._SOLO or built_in.tool.startswith("assistant.")):
+            return "Эта фраза уже управляет самой помощницей. Выберите другую."
+        steps = [s for s in steps if s.strip()]
+        if not steps:
+            return "Нужен хотя бы один шаг."
+        if len(steps) > MAX_STEPS:
+            return f"Не больше {MAX_STEPS} шагов."
+        for step in steps:
+            if self.custom is not None and self.custom.find(step, simplify(step)) is not None:
+                return f"Шаг «{step.strip()}» — это другая своя команда. Шагом может быть только обычная команда."
+            if self._custom_step(step) is None:
+                return f"Шаг «{step.strip()}» я не понимаю как обычную команду."
+        return ""
 
     def _match_russian(self, raw: str) -> Outcome:
         text = simplify(raw)

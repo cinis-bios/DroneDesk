@@ -29,6 +29,7 @@ from . import i18n
 from .i18n import T, state_label
 from .assistant import Assistant, State
 from .catalog import Catalog
+from .commands.custom import CustomStore
 from .entities import EntityStore
 from .latinize import Latinizer
 from .commands.engine import Engine
@@ -44,7 +45,7 @@ from .brand import PRODUCT, TAGLINE, WAKE_NAME
 from .ui.avatar import Avatar
 from .ui.icons import app_icon
 from .ui.bubble import Bubble
-from .ui.dialogs import SettingsDialog, AliasDialog
+from .ui.dialogs import SettingsDialog, AliasDialog, CommandsDialog
 from .ui.productivity_panels import ConnectionsPanel, MemoryPanel, ReminderCard, RemindersPanel
 from .productivity import setup as productivity_setup
 from .ui.hotkey import Hotkey, hotkey_label
@@ -237,6 +238,8 @@ class NoriApp:
 
         self.entities = EntityStore(data_dir() / "entities.json")
         self.engine.entities = self.entities
+        self.custom = CustomStore(data / "commands.json")  # the user's own phrases: chains of ordinary commands
+        self.engine.custom = self.custom
         self.assistant = Assistant(self.settings, self.engine, self.registry, self.speaker, self.listener,
                                    _UiAdapter(self.bridge), ai=self.ai,
                                    latinizer=Latinizer(self.settings.ai) if self.settings.ai.enabled else None, entities=self.entities,
@@ -467,6 +470,9 @@ class NoriApp:
                                             speaking=lambda: bool(getattr(self.speaker, "busy", False)),
                                             save=self.settings.save)
         hub.player = self.player
+        self.player.on_library = lambda albums: self.entities.set_library(player_ui.library.artists(albums, self.player.folders()))
+        if self.player.library_ready.is_set():
+            self.player.on_library(self.player.albums)
         media_tools.PLAYER = SimpleNamespace(hub=hub, window=self.player)
         self.player.set_character(self.assistant.character.id, animate=False)
         self.avatar.music_intensity = self.settings.media.dance_intensity / 100
@@ -568,6 +574,7 @@ class NoriApp:
         menu.addSeparator()
         menu.addAction(T("Настройки…", "Settings…"), self._open_settings)
         menu.addAction(T("Мои названия…", "My names…"), lambda: AliasDialog(self.aliases).exec())
+        menu.addAction(T("Мои команды…", "My commands…"), lambda: CommandsDialog(self.custom, self.engine.check_custom).exec())
         menu.addAction(T("Напоминания и задачи…", "Reminders and tasks…"), self._open_reminders)
         menu.addAction(T("Память…", "Memory…"), self._open_memory)
         menu.addAction(T("Подключения…", "Connections…"), self._open_connections)

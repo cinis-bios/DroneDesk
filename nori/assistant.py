@@ -254,8 +254,10 @@ class Assistant:
         self._last_fact: Result | None = None  # the last command's result as the tool wrote it
         self._last_activity = clock()  # the last phrase heard or answer given: an idle remark waits for a quiet stretch
         self._next_idle = clock() + random.uniform(*IDLE_EVERY_S)
+        self._worker: threading.Thread | None = None
         if threaded:
-            threading.Thread(target=self._work, name="nori-worker", daemon=True).start()
+            self._worker = threading.Thread(target=self._work, name="nori-worker", daemon=True)
+            self._worker.start()
 
     # ================================================================ state
 
@@ -1509,7 +1511,14 @@ class Assistant:
             self.listener.close_mic()
         self._set(State.OFF)
         if self._threaded:
-            try:
-                self._jobs.put_nowait(None)
-            except queue.Full:
-                pass
+            # The worker must get the word even with a full queue: what waits there is dropped (nothing new runs
+            # while she is closing), then the sentinel goes in. A command already running finishes on its own.
+            while True:
+                try:
+                    self._jobs.put_nowait(None)
+                    break
+                except queue.Full:
+                    try:
+                        self._jobs.get_nowait()
+                    except queue.Empty:
+                        pass

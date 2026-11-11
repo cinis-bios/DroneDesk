@@ -19,18 +19,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from ..privacy import looks_secret  # noqa: F401 - one test for the memory and the chat history; imported from here too
 from .store import Store
 
 KINDS = ("preference", "app", "directory", "routine", "note")
 MAX_ENTRIES = 500
-_SECRET = re.compile(r"\b(?:парол\w*|password|pin|пин[- ]?код\w*|cvv|cvc|токен\w*|token|api[- _]?key|ключ\w* api|"
-                     r"секретн\w+ (?:слов|код|вопрос)\w*|код\w* (?:из смс|подтвержден\w*)|номер\w* карт\w*|сид[- ]?фраз\w*|"
-                     r"seed phrase)\b", re.IGNORECASE)
-_CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
-
-
-def looks_secret(text: str) -> bool:
-    return bool(_SECRET.search(text) or _CARD.search(text))
 
 
 def key_of(text: str) -> str:

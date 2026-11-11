@@ -9,13 +9,14 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QFrame, QScrollArea, QWidget, 
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGroupBox,
-    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPushButton, QSlider, QSpinBox, QTableWidget,
+    QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox, QPlainTextEdit, QPushButton, QSlider, QSpinBox, QTableWidget,
     QTableWidgetItem, QVBoxLayout,
 )
 
 from .. import i18n
 from ..config import Settings
 from ..i18n import T
+from ..commands.custom import MAX_STEPS, CustomStore
 from ..memory import AliasStore
 
 STYLE = """
@@ -398,3 +399,117 @@ class AliasDialog(QDialog):
             shutil.copy2(self.store.path, path)
         elif path:
             Path(path).write_text(json.dumps({"aliases": []}, ensure_ascii=False), encoding="utf-8")
+
+
+class CommandsDialog(QDialog):
+    """The user's own commands (commands/custom.py): a phrase and the ordinary commands it stands for, one per line.
+    `check(phrase, steps, replaces)` is the engine's verdict: "" or the reason it cannot be saved."""
+
+    def __init__(self, store: CustomStore, check, parent=None) -> None:
+        super().__init__(parent)
+        self.setWindowTitle(T("Мои команды", "My commands"))
+        self.setStyleSheet(STYLE)
+        self.resize(560, 480)
+        self.store, self.check = store, check
+        self._editing = ""  # the phrase of the command in the fields, "" = a new one
+        layout = QVBoxLayout(self)
+        hint = QLabel(T("Своя фраза запускает несколько обычных команд по порядку. Например: «рабочий режим» → «открой хром», "
+                        "«громкость 30». Шаг — только то, что она и так понимает; команды с подтверждением в цепочку не входят.",
+                        "A phrase of your own runs a few ordinary commands in order. For example: “work mode” → “open chrome”, "
+                        "“volume 30”. A step is only something she already understands; commands that need a confirmation "
+                        "cannot be part of a chain."))
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.table = QTableWidget(0, 2)
+        self.table.setHorizontalHeaderLabels([T("Фраза", "Phrase"), T("Что делает", "What it does")])
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.itemSelectionChanged.connect(self._picked)
+        layout.addWidget(self.table, 1)
+        self.phrase = QLineEdit()
+        self.phrase.setPlaceholderText(T("Фраза, например: рабочий режим", "The phrase, for example: work mode"))
+        layout.addWidget(self.phrase)
+        self.steps = QPlainTextEdit()
+        self.steps.setPlaceholderText(T(f"Команды, по одной в строке (до {MAX_STEPS})", f"Commands, one per line (up to {MAX_STEPS})"))
+        self.steps.setFixedHeight(110)
+        layout.addWidget(self.steps)
+        self.note = QLabel("")
+        self.note.setWordWrap(True)
+        layout.addWidget(self.note)
+        row = QHBoxLayout()
+        self.save_button = QPushButton(T("Сохранить", "Save"))
+        self.save_button.clicked.connect(self._save)
+        new = QPushButton(T("Новая", "New"))
+        new.clicked.connect(self._new)
+        delete = QPushButton(T("Удалить", "Delete"))
+        delete.clicked.connect(self._delete)
+        close = QPushButton(T("Закрыть", "Close"))
+        close.clicked.connect(self.accept)
+        for button in (self.save_button, new, delete):
+            row.addWidget(button)
+        row.addStretch(1)
+        row.addWidget(close)
+        layout.addLayout(row)
+        self._fill()
+
+    def _fill(self) -> None:
+        commands = self.store.all()
+        self.table.blockSignals(True)
+        self.table.setRowCount(len(commands))
+        for i, command in enumerate(commands):
+            self.table.setItem(i, 0, QTableWidgetItem(command.phrase))
+            self.table.setItem(i, 1, QTableWidgetItem(" → ".join(command.steps)))
+        self.table.clearSelection()
+        self.table.blockSignals(False)
+
+    def _picked(self) -> None:
+        row = self.table.currentRow()
+        commands = self.store.all()
+        if not self.table.selectedItems() or not 0 <= row < len(commands):
+            return
+        self._editing = commands[row].phrase
+        self.phrase.setText(commands[row].phrase)
+        self.steps.setPlainText("\n".join(commands[row].steps))
+        self.note.setText("")
+
+    def _new(self) -> None:
+        self._editing = ""
+        self.table.clearSelection()
+        self.phrase.clear()
+        self.steps.clear()
+        self.note.setText("")
+        self.phrase.setFocus()
+
+    def _say(self, russian: str) -> None:
+        self.note.setText(i18n.localize(russian) or "This command can't be saved as it is.")
+
+    def _save(self) -> None:
+        phrase = self.phrase.text().strip()
+        steps = [line.strip() for line in self.steps.toPlainText().splitlines() if line.strip()]
+        problem = self.check(phrase, steps, self._editing)
+        if problem:
+            self._say(problem)
+            return
+        try:
+            self.store.save(phrase, steps, replaces=self._editing)
+        except (OSError, ValueError):
+            self.note.setText(T("Не удалось сохранить команду.", "The command could not be saved."))
+            return
+        self._fill()
+        self._new()
+        self.note.setText(T(f"Сохранила. Скажите: «{phrase}».", f"Saved. Say: “{phrase}”."))
+
+    def _delete(self) -> None:
+        if not self._editing:
+            return
+        name = self._editing
+        if QMessageBox.question(self, T("Удалить", "Delete"), T(f"Удалить команду «{name}»?", f"Delete the command “{name}”?")) == QMessageBox.Yes:
+            try:
+                self.store.remove(name)
+            except OSError:
+                self.note.setText(T("Не удалось сохранить изменения.", "The change could not be saved."))
+                return
+            self._fill()
+            self._new()

@@ -236,6 +236,7 @@ class MediaPlayer(QWidget):
         self._shuffle_busy = False
         self.beat = BeatDetector()
         self.library_ready = threading.Event()  # set when a scan of the folders has finished
+        self.on_library = None  # set by the application: (albums) after every scan (the artists become known names)
 
         # ------------------------------------------------------- local player
         self.audio = QAudioOutput(self)
@@ -741,6 +742,11 @@ class MediaPlayer(QWidget):
         self.albums = albums
         self.library_ready.set()
         log.info("media library: %d albums, %d tracks", len(albums), sum(len(a.tracks) for a in albums))
+        if self.on_library is not None:
+            try:
+                self.on_library(albums)
+            except Exception:  # noqa: BLE001 - the names are a hint for recognition; the player works without them
+                log.exception("library listener failed")
         if initial and self.cfg.resume:
             self._restore_state()
         elif self.album is None and albums:

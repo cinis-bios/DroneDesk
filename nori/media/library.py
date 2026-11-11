@@ -108,6 +108,22 @@ ORDINALS = {
 _VOLUME_WORD = r"(?:волюм\w*|вольюм\w*|волум\w*|volume|vol|том\w*|часть|част\w*|альбом\w*|диск\w*)"
 
 
+def artists(albums: list[Album], roots: list[str] | None = None, limit: int = 300) -> list[str]:
+    """The artists of the library, each once, in the order found: the names the recogniser should be ready to hear
+    (entities.EntityStore.set_library). Taken from the folder names as they are; nothing is guessed or translated.
+    The scan calls an album right under a chosen folder "by" that folder ("Music"): the roots' own names are left out."""
+    skip = {Path(os.path.expandvars(os.path.expanduser(r))).name.lower() for r in roots or []}
+    seen: dict[str, str] = {}
+    for album in albums:
+        for name in (album.artist, *(t.artist for t in album.tracks)):
+            name = " ".join((name or "").split())
+            if 2 <= len(name) <= 60 and name.lower() not in seen and name.lower() not in skip and re.search(r"[^\W\d_]", name):
+                seen[name.lower()] = name
+                if len(seen) >= limit:
+                    return list(seen.values())
+    return list(seen.values())
+
+
 def volume_number(text: str) -> int | None:
     """The number in "первый волюм" / "волюм 2" / "volume three" / "второй том", or None."""
     t = text.lower().replace("ё", "е")

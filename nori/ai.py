@@ -28,6 +28,7 @@ from typing import Callable
 
 from . import i18n
 from .config import AiConfig
+from .privacy import looks_secret, without_secrets
 
 log = logging.getLogger("nori.ai")
 
@@ -211,16 +212,30 @@ class LocalAI:
             return []
         try:
             raw = json.loads(self.history_path.read_text(encoding="utf-8"))
-            return [{"role": str(m["role"]), "content": str(m["content"]), "who": str(m.get("who", ""))}
-                    for m in raw][-MAX_HISTORY:]
+            loaded = [{"role": str(m["role"]), "content": str(m["content"]), "who": str(m.get("who", ""))}
+                      for m in raw][-MAX_HISTORY:]
         except (OSError, ValueError, KeyError, TypeError):
             log.warning("chat history unreadable; starting without it")
             return []
+        clean = without_secrets(loaded)  # a file written before the filter existed: cleaned once, on the disk too
+        if len(clean) != len(loaded):
+            log.info("chat history: %d message(s) that looked like a secret were removed", len(loaded) - len(clean))
+            self.history = clean
+            self._save_history()
+        return clean
 
     def _remember(self, question: str, answer: str) -> None:
+        """Keep the exchange for the next questions. One that holds a password, a code, a card number or a key is not
+        kept at all: neither in this session's history (it would go back to the model) nor in chat.json."""
+        if looks_secret(question) or looks_secret(answer):
+            log.info("an exchange that looked like a secret was not remembered")
+            return
         who = self.character_id
         self.history += [{"role": "user", "content": question, "who": who}, {"role": "assistant", "content": answer, "who": who}]
         del self.history[:-MAX_HISTORY]
+        self._save_history()
+
+    def _save_history(self) -> None:
         if self.history_path is None:
             return
         try:
