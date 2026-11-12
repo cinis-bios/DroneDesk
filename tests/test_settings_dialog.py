@@ -116,3 +116,53 @@ def test_her_name_in_the_bubble_is_in_her_colour_but_meanings_keep_theirs():
     for kind in ("error", "success", "heard", "diag"):
         bubble.kind = kind
         assert bubble._tone() == ACCENT[kind], kind
+
+
+def test_settings_are_in_sections_and_every_setting_explains_itself(tmp_path, monkeypatch):
+    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    d = dialog(Settings())
+    assert d.sections.count() == d.pages.count() >= 8
+    d.sections.setCurrentRow(3)
+    assert d.pages.currentIndex() == 3
+    assert dialog(Settings()).sections.currentRow() == 3  # the section opened last is the one opened next
+    assert all(words.strip() for _page, _row, words in d._rows)
+
+
+def test_the_search_leaves_only_what_matches_and_says_when_nothing_does(tmp_path, monkeypatch):
+    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    d = dialog(Settings())
+    d.search.setText("Горячая")
+    shown = [row for _page, row, _words in d._rows if not row.isHidden()]
+    assert len(shown) >= 1 and all("горячая" in words for _p, row, words in d._rows if not row.isHidden())
+    listed = [i for i in range(d.sections.count()) if not d.sections.item(i).isHidden()]
+    assert listed and d.sections.currentRow() in listed and d.nothing.isHidden()
+    d.search.setText("ъъъ")
+    assert not d.nothing.isHidden() and all(d.sections.item(i).isHidden() for i in range(d.sections.count()))
+    d.search.setText("")
+    assert d.nothing.isHidden() and not any(row.isHidden() for _p, row, _w in d._rows)
+
+
+def test_restoring_a_page_touches_only_that_page_and_saves_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    settings = Settings()
+    settings.voice.speed, settings.media.duck_level, settings.ui.language = 1.4, 80, "en"
+    d = dialog(settings)
+    d.sections.setCurrentRow([i for i in range(d.sections.count()) if d.pages.widget(i).isAncestorOf(d.speed)][0])
+    d.restore_page()
+    assert d.speed.value() == 100 and d.media_duck_level.value() == 80
+    assert settings.voice.speed == 1.4  # nothing is written until Save
+    d.apply()
+    assert settings.voice.speed == 1.0 and settings.media.duck_level == 80 and settings.ui.language == "en"
+
+
+def test_the_model_status_says_what_to_do_and_enter_does_not_close_the_window(tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QPushButton
+
+    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    QApplication.instance() or QApplication([])
+    d = SettingsDialog(Settings(), [], "ok", lambda _m: "not_installed")
+    assert "ollama pull granite" in d.ai_advice.text()
+    assert not any(b.isDefault() or b.autoDefault() for b in d.findChildren(QPushButton))
+    assert not d.media_duck_level.isEnabledTo(d) or d.media_duck.isChecked()
+    d.media_duck.setChecked(False)
+    assert not d.media_duck_level.isEnabledTo(d)
