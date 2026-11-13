@@ -1103,6 +1103,12 @@ class NoriApp:
         if self.player is not None:
             self.player.close_player()
         try:
+            from .media import sessions as media_sessions
+
+            media_sessions.close()
+        except Exception:  # noqa: BLE001
+            log.exception("closing the media thread failed")
+        try:
             self.productivity.store.close()
         except Exception:  # noqa: BLE001
             log.exception("closing productivity.db failed")

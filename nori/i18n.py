@@ -106,6 +106,12 @@ def has_russian(text: str) -> bool:
     return bool(_CYRILLIC.search(text))
 
 
+# English sentences of hers that carry a Russian name ("Opening Википедия."). A text is localized more than once on its
+# way to the bubble and the voice; the second time such a sentence looked untranslated and was thrown away, and she said
+# "I can't say that in English yet" about a command she had just carried out (nori.log, 13.11.2026).
+_said: list[str] = []
+
+
 def localize(text: str, kind: str = "") -> str:
     """What she is about to say or show, in her language. Russian: as it is (with the 12-hour clock if chosen). English:
     each Russian sentence through the catalog; one it does not know is left out (and logged), never said in Russian."""
@@ -126,6 +132,9 @@ def localize(text: str, kind: str = "") -> str:
                 kept.append(sentence)
                 continue
             english = translate_sentence(sentence)
+            if english is None and any(known.rstrip(".!?…") in sentence for known in _said):  # her manner may have added ", boss"
+                kept.append(sentence)  # "Opening Википедия, boss.": English already, only the name is the user's own
+                continue
             if english is None:
                 with _lock:
                     if sentence not in _missed:
@@ -135,6 +144,11 @@ def localize(text: str, kind: str = "") -> str:
                 continue
             if english:
                 kept.append(english)
+                if has_russian(english):  # a name the user gave in Russian stays as it is inside her English
+                    with _lock:
+                        if english not in _said:
+                            _said.append(english)
+                            del _said[:-200]
         if kept:
             lines_out.append(" ".join(kept))
     out = "\n".join(lines_out).strip()

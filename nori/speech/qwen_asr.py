@@ -116,8 +116,16 @@ class QwenAsr:
         # prefill and the steps are slower (5.3 s a phrase against 2.4 s), and the first run compiles for 13 s. The
         # steps are bound by memory speed, and the integrated GPU shares that memory with the CPU.
         providers = ["CPUExecutionProvider"]
-        self.encoder = ort.InferenceSession(str(self.folder / "encoder.int4.onnx"), options, providers=providers)
-        self.init = ort.InferenceSession(str(self.folder / "decoder_init.int4.onnx"), options, providers=providers)
+        # The encoder and the prefill run once a phrase and ask for large blocks; with ONNX Runtime's arena those blocks
+        # were never given back (about 300 MB held for good after the first phrases). Without it they are freed after
+        # each run. Measured on this laptop, 13.11.2026: 4059 -> 3761 MB after three phrases, the same reading time.
+        # The step runs dozens of times a phrase and keeps its arena: without it a phrase read ~15% slower.
+        once = ort.SessionOptions()
+        once.intra_op_num_threads = threads
+        once.log_severity_level = 3
+        once.enable_cpu_mem_arena = False
+        self.encoder = ort.InferenceSession(str(self.folder / "encoder.int4.onnx"), once, providers=providers)
+        self.init = ort.InferenceSession(str(self.folder / "decoder_init.int4.onnx"), once, providers=providers)
         self.step = ort.InferenceSession(str(self.folder / "decoder_step.int4.onnx"), options, providers=providers)
         hidden = config["decoder"]["hidden_size"]
         self.embed = np.memmap(self.folder / "embed_tokens.bin", dtype=np.float16, mode="r").reshape(-1, hidden)

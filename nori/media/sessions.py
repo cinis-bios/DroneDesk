@@ -6,6 +6,7 @@ The choice of which session to show or control is a pure function (`choose`) so 
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import logging
 import threading
 from dataclasses import dataclass
@@ -91,28 +92,99 @@ def choose(sessions: list[SessionInfo], explicit: str = "", last: str = "", curr
     return next((s for s in sessions if s.app_id == current), sessions[0])
 
 
-def _run(coro, timeout: float = 6.0):
-    """winrt calls on a private loop in a short-lived thread (callers may sit inside Qt's or another event loop)."""
-    box: dict = {}
+class _Worker:
+    """Every winrt call runs on ONE thread that lives as long as the application, on its own event loop.
 
-    def target():
+    It used to be a new thread with a new loop for each call, and the player asks every 1.5 s. The Windows objects made
+    in such a thread outlived it and were freed later from whichever thread the garbage collector happened to run in
+    (the interface thread, inside the avatar's tick): Windows answered RPC_E_DISCONNECTED (0x80010108 in crash.log), and
+    on 13.11.2026 the process aborted there. Now they are made, used and dropped in the same living thread, and only
+    plain data (SessionInfo, bool) leaves it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+
+    def _ensure(self) -> asyncio.AbstractEventLoop:
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive() and self._loop is not None:
+                return self._loop
+            ready = threading.Event()
+
+            def target() -> None:
+                loop = asyncio.new_event_loop()
+                asyncio.set_event_loop(loop)
+                self._loop = loop
+                ready.set()
+                try:
+                    loop.run_forever()
+                finally:
+                    _forget_manager()  # the last Windows object is dropped here, in its own thread
+                    # No gc.collect() here: a full collection in this thread would also destroy whatever Qt objects
+                    # are waiting in cycles, from the wrong thread (it aborted the test run exactly so).
+                    loop.close()
+
+            self._thread = threading.Thread(target=target, name="nori-winrt", daemon=True)
+            self._thread.start()
+            ready.wait(5.0)
+            return self._loop
+
+    def run(self, coro, timeout: float):
+        async def guarded():
+            try:
+                return await coro
+            except Exception as error:  # noqa: BLE001
+                # the caller gets the words, not the traceback: its frames hold Windows objects that must die here
+                raise RuntimeError(f"{type(error).__name__}: {error}") from None
+
         try:
-            box["value"] = asyncio.run(coro)
-        except BaseException as error:  # noqa: BLE001
-            box["error"] = error
+            future = asyncio.run_coroutine_threadsafe(guarded(), self._ensure())
+        except RuntimeError:  # the loop was closed under us (shutdown)
+            coro.close()
+            return None
+        try:
+            return future.result(timeout)
+        except concurrent.futures.TimeoutError:
+            future.cancel()
+            return None
 
-    thread = threading.Thread(target=target, daemon=True)
-    thread.start()
-    thread.join(timeout=timeout)
-    if "error" in box:
-        raise box["error"]
-    return box.get("value")
+    def close(self) -> None:
+        with self._lock:
+            loop, thread = self._loop, self._thread
+            self._loop = self._thread = None
+        if loop is not None and thread is not None and thread.is_alive():
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(2.0)
+
+
+_worker = _Worker()
+_cached_manager = None
+
+
+def _run(coro, timeout: float = 6.0):
+    """A winrt coroutine on the media thread; its value, or None when Windows did not answer in time."""
+    return _worker.run(coro, timeout)
+
+
+def close() -> None:
+    """Application shutdown: the media thread drops its Windows objects itself and ends."""
+    _worker.close()
+
+
+def _forget_manager() -> None:
+    global _cached_manager
+    _cached_manager = None
 
 
 async def _manager():
-    from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
+    """The session manager, asked from Windows once: it is a live object, its list of sessions is always current."""
+    global _cached_manager
+    if _cached_manager is None:
+        from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
 
-    return await Manager.request_async()
+        _cached_manager = await Manager.request_async()
+    return _cached_manager
 
 
 async def _read_thumbnail(props) -> bytes:
@@ -170,6 +242,7 @@ def snapshot(with_thumbnails: bool = False) -> tuple[list[SessionInfo], str]:
         return _run(_snapshot(with_thumbnails)) or ([], "")
     except Exception as error:  # noqa: BLE001
         log.info("media sessions unavailable: %s", error)
+        _forget_manager()  # the next call asks Windows for a fresh one
         return [], ""
 
 

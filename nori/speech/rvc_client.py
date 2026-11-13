@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import struct
 import subprocess
 import threading
@@ -60,8 +61,13 @@ class RvcClient:
         self._log_file = open(self.log_path, "ab") if self.log_path else subprocess.DEVNULL
         command = [self.python, "-X", "utf8", self.worker_script, "--folder", self.folder, "--root", self.root,
                    "--pitch", str(self.pitch), "--threads", str(self.threads)]
+        # faiss brings its own OpenBLAS, which on import reserves a buffer for every processor thread: measured
+        # +1141 MB of committed memory on this laptop, +18 MB with one thread. The index here has a few thousand
+        # vectors, and torch (the real work) has its own thread pool, which this does not touch.
+        environment = {**os.environ, "OPENBLAS_NUM_THREADS": "1"}
         try:
             self._proc = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._log_file,
+                                          env=environment,
                                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
                                           | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0))
         except OSError as error:
