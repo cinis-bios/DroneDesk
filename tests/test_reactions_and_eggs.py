@@ -225,6 +225,7 @@ def test_the_idle_number_is_played_now_and_then_but_not_in_calm_modes(desk_avata
     desk_avatar._idle_act()
     assert desk_avatar._react[0] == ""
     desk_avatar.set_animation("full")
+    monkeypatch.setattr(module.random, "random", lambda: 0.9)  # her own number this time, not one any drone does
     desk_avatar._idle_act()
     assert desk_avatar._react[0] == "smirk"
 

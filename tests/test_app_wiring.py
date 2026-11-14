@@ -389,3 +389,48 @@ def test_every_window_is_english_in_english(nori, tmp_path, monkeypatch):
     nori._about()
     assert shown["title"] == "About DroneDesk" and not _russian([shown["text"]])
     windows["calibration"].reject()
+
+
+def test_glasses_are_put_on_per_model_remembered_and_the_desk_stays_put(nori, tmp_path):
+    """V's model has glasses that none of its toggles shows: the user puts them on and takes them off from the menu."""
+    import json
+
+    from PySide6.QtGui import QColor, QImage
+
+    def model(name, accessories):
+        folder = tmp_path / "avatar" / name
+        folder.mkdir(parents=True)
+        image = QImage(10, 10, QImage.Format_ARGB32)
+        image.fill(QColor("#8844cc"))
+        image.save(str(folder / "p.png"))
+        piece = {"file": "p.png", "x": 5, "y": 5, "w": 10, "h": 10}
+        manifest = {"format": 1, "name": name, "width": 40, "height": 40, "outfits": {"default": {"bottom": [piece]}},
+                    "eyes": {"normal": {"open": [piece], "closed": [piece]}}, "mouths": {"normal": {"closed": [piece]}},
+                    "looks": {"idle": {"eyes": "normal"}}, "extras": {"accessories": accessories}}
+        (folder / "avatar.json").write_text(json.dumps(manifest), encoding="utf-8")
+
+    model("mini_v", {"glasses": [{"file": "p.png", "x": 6, "y": 6, "w": 10, "h": 10}]})
+    model("mini_uzi", {})
+    nori._set_character("mini_v", announce=False)
+    rig = nori.avatar.rig
+    assert rig is not None and list(rig.accessories) == ["glasses"]
+    nori._fill_accessories()
+    assert [a.text() for a in nori.wear_menu.actions()] == ["Очки"] and not nori.wear_menu.actions()[0].isChecked()
+    nori._toggle_accessory("glasses")
+    assert nori.avatar.worn == ("glasses",) and nori.settings.ui.worn == {"mini_v": ["glasses"]}
+    from nori.config import Settings
+
+    assert Settings.load().ui.worn == {"mini_v": ["glasses"]}  # still on after a restart
+    nori._fill_accessories()
+    assert nori.wear_menu.actions()[0].isChecked()
+    nori._set_character("mini_uzi", announce=False)  # another model: what V wears is not hers
+    assert nori.avatar.worn == ()
+    nori._fill_accessories()
+    assert len(nori.wear_menu.actions()) == 1 and not nori.wear_menu.actions()[0].isEnabled()  # "this drone has none"
+    nori._set_character("mini_v", announce=False)
+    assert nori.avatar.worn == ("glasses",)  # and V has hers on again when she comes back
+    nori._toggle_accessory("glasses")
+    assert nori.avatar.worn == () and nori.settings.ui.worn == {"mini_v": []}
+    nori.avatar.rig.accessories.clear()
+    nori._fill_accessories()
+    assert len(nori.wear_menu.actions()) == 1 and not nori.wear_menu.actions()[0].isEnabled()

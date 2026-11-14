@@ -259,11 +259,11 @@ def test_swapping_through_all_the_drones_keeps_the_desk_in_place(tmp_path):
     sizes = set()
     for folder in folders[1:] + folders[:1]:
         old = avatar.frameGeometry()
-        keep = QPoint(old.center().x(), old.bottom())
+        keep = QPoint(old.center().x(), old.bottom() - avatar.below)  # the desk's lower edge: a tail's room under it is not "where"
         avatar.load_avatar(folder)
         App._move_to_anchor(fake, keep)
         sizes.add((avatar.width(), avatar.height()))
         now = avatar.frameGeometry()
-        assert abs(now.center().x() - keep.x()) <= 1 and now.bottom() == keep.y()  # at most the rounding of an odd width
+        assert abs(now.center().x() - keep.x()) <= 1 and now.bottom() - avatar.below == keep.y()  # at most the rounding of an odd width
         assert (saved.ui.x, saved.ui.y) == (now.x(), now.y())  # remembered
     assert len(sizes) > 1  # the sizes really differed

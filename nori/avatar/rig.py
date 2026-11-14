@@ -10,10 +10,12 @@ change (eyes, mouth) is its own picture, so the rest is composed once. The desk
 is its own picture too: the character moves behind it, the desk stays put.
 
 A model with parts (the mini PNGtubers, "extras" in the manifest) is drawn as
-tail, back, body, bottom, ears, eyes, mid, mouth, top, arms, desk: the torso
+tail, back, body, bottom, ears, eyes, mid, mouth, wear, top, arms, desk: the torso
 ("body") apart from the head (HEAD_ROLES, turning about `head_pivot`, the neck),
 arms for an occupation (game, tablet), a tail that swings about its own pivot
-under the desk, and the animal ears. A model without them is drawn as before.
+under the desk, and the animal ears. "wear" is what the user put on her (V's
+glasses): over the eyes and the mouth, under the front hair, as in the model.
+A model without them is drawn as before.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ log = logging.getLogger("nori.avatar")
 
 FORMAT = 1
 ROLES = ("back", "body", "bottom", "eyes", "mid", "mouth", "top", "arms", "desk")
-HEAD_ROLES = frozenset({"back", "bottom", "ears", "eyes", "mid", "mouth", "top"})  # what turns with the head
+HEAD_ROLES = frozenset({"back", "bottom", "ears", "eyes", "mid", "mouth", "wear", "top"})  # what turns with the head
 MAX_SIDE = 8192
 
 
@@ -89,6 +91,8 @@ class Rig:
             str(name): ([_piece(p) for p in tail["pieces"]], (float(tail["pivot"][0]), float(tail["pivot"][1])))
             for name, tail in (extras.get("tails") or {}).items()}
         self.ears: list[Piece] = [_piece(p) for p in extras.get("ears") or []]
+        self.accessories: dict[str, list[Piece]] = {str(name): [_piece(p) for p in pieces]
+                                                    for name, pieces in (extras.get("accessories") or {}).items()}
         self.looks: dict[str, dict] = dict(manifest["looks"])
         if "idle" not in self.looks:
             raise ValueError("avatar needs an 'idle' look")
@@ -128,6 +132,7 @@ class Rig:
         out.update(p.file for pieces in self.arms.values() for p in pieces)
         out.update(p.file for pieces, _pivot in self.tails.values() for p in pieces)
         out.update(p.file for p in self.ears)
+        out.update(p.file for pieces in self.accessories.values() for p in pieces)
         for outfit in self.outfits.values():
             out.update(p.file for parts in outfit.values() for p in parts)
         for group in (*self.eyes.values(), *self.mouths.values()):
@@ -159,10 +164,12 @@ class Rig:
         return "wide"
 
     def compose(self, look_name: str, *, blink: bool = False, level: float = 0.0, beat: int = 0,
-                eyes: str | None = None, arms: str | None = None, tail: str | None = None, ears: bool = False) -> list[Placed]:
+                eyes: str | None = None, arms: str | None = None, tail: str | None = None, ears: bool = False,
+                wear: tuple[str, ...] = ()) -> list[Placed]:
         """The pictures to draw, back to front. `beat` rotates between equivalent mouth frames; `eyes` swaps in
         another expression for a moment (a quirk, the wide eyes of a running command) when the model has it.
-        `arms` (game | tablet), `tail` (pet | cable) and `ears` add those parts when the model has them."""
+        `arms` (game | tablet), `tail` (pet | cable), `ears` and `wear` (accessories by name) add those parts when
+        the model has them; a name it does not have is simply not drawn."""
         look = self.looks.get(look_name) or self.looks["idle"]
         outfit = self.outfits.get(look.get("outfit", "default")) or next(iter(self.outfits.values()))
         eye_set = (self.eyes.get(eyes) if eyes else None) or self.eyes.get(look.get("eyes", "normal")) or next(iter(self.eyes.values()))
@@ -182,6 +189,7 @@ class Rig:
         placed += [Placed("eyes", p) for p in eye_pieces]
         placed += [Placed("mid", p) for p in outfit.get("mid", [])]
         placed += [Placed("mouth", p) for p in mouth_pieces]
+        placed += [Placed("wear", p) for name in wear for p in self.accessories.get(name, [])]
         placed += [Placed("top", p) for p in outfit.get("top", [])]
         placed += [Placed("arms", p) for p in (self.arms.get(arms) if arms else None) or outfit.get("arms", [])]
         placed += [Placed("desk", p) for p in outfit.get("desk", [])]

@@ -32,6 +32,7 @@ class Parts:
     arms: dict[str, str] = field(default_factory=dict)  # "game" | "tablet" | "afk" -> the sprite or folder
     tails: dict[str, str] = field(default_factory=dict)  # "pet" | "cable" -> the sprite
     ears: list[str] = field(default_factory=list)  # sprites of the animal ears
+    accessories: dict[str, str] = field(default_factory=dict)  # "glasses" -> a sprite of the head that no toggle shows
 
 
 @dataclass
@@ -195,6 +196,10 @@ def mini_profile(model: Model, name: str, title: str, credit: str = "") -> Profi
               and not node.states[0].get("visible") and node.states[-1].get("visible")
               and sum(bool(s.get("visible")) for s in node.states) == 1):
             parts.ears.append(node.path)  # shown only in the last toggle, with the tail: the animal ears
+        elif node.path.startswith(head + "/") and model.shown_in(node.path) is None and not any(
+                bool(s.get("visible")) for s in node.states):
+            # drawn by the artist but switched off in every toggle (V's glasses): something the user may put on her
+            parts.accessories[node.name.strip().lower().replace(" ", "_")] = node.path
     return Profile(
         name=name, title=title, crop=(-380.0, -420.0, 840.0, 600.0), scale=0.4, desk="TABLE", eyes_group=eyes_path,
         # the tails hang below the desk and swing by themselves: each is exported as a part, not into the figure
@@ -394,6 +399,8 @@ def import_model(source: Path, profile: Profile, out_dir: Path) -> dict:
                 state = model.shown_in(path)
                 extras["tails"][name] = {"pieces": pieces, "pivot": canvas(model.pivot(profile.pose_state if state is None else state, path))}
         extras["ears"] = part(spec.ears, "ears")
+        extras["accessories"] = {name: pieces for name, path in spec.accessories.items()
+                                 if name.isidentifier() and (pieces := part([path], f"wear_{name}"))}
 
     manifest = {
         "format": 1,

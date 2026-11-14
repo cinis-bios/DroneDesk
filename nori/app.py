@@ -200,6 +200,7 @@ class NoriApp:
         # ---------------------------------------------------------- body
         ui = self.settings.ui
         self.avatar = Avatar(ui.size, ui.animation, data, ui.avatar)
+        self._apply_worn()
         self.bubble = Bubble()
         self._place_avatar()
         self.avatar.setWindowFlag(Qt.WindowStaysOnTopHint, ui.always_on_top)
@@ -570,6 +571,8 @@ class NoriApp:
         self.on_top_action = look.addAction(T("Поверх всех окон", "Always on top"), self._toggle_on_top)
         self.on_top_action.setCheckable(True)
         self.on_top_action.setChecked(self.settings.ui.always_on_top)
+        self.wear_menu = look.addMenu(T("Аксессуары", "Accessories"))
+        self.wear_menu.aboutToShow.connect(self._fill_accessories)
         look.addSeparator()
         look.addAction(T("Своя картинка: открыть папку", "Own picture: open folder"), self._open_portrait_folder)
         look.addAction(T("Своя картинка: перечитать", "Own picture: reload"), self._reload_portrait)
@@ -645,6 +648,36 @@ class NoriApp:
                 action.setCheckable(True)
                 action.setChecked(folder.name == self.settings.ui.avatar)
 
+    ACCESSORY_NAMES = {"glasses": ("Очки", "Glasses")}
+
+    def _fill_accessories(self) -> None:
+        """What the active drone's model has to put on (V: her glasses), each with a tick. Nothing: one grey line."""
+        menu = self.wear_menu
+        menu.clear()
+        have = sorted(self.avatar.rig.accessories) if self.avatar.rig is not None else []
+        if not have:
+            menu.addAction(T("У этого дрона их нет", "This drone has none")).setEnabled(False)
+            return
+        for name in have:
+            ru, en = self.ACCESSORY_NAMES.get(name, (name.replace("_", " ").capitalize(),) * 2)
+            action = menu.addAction(T(ru, en), lambda n=name: self._toggle_accessory(n))
+            action.setCheckable(True)
+            action.setChecked(name in self.avatar.worn)
+
+    def _toggle_accessory(self, name: str) -> None:
+        folder = self.settings.ui.avatar
+        worn = [n for n in self.settings.ui.worn.get(folder, []) if n != name] if isinstance(self.settings.ui.worn, dict) else []
+        if name not in self.avatar.worn:
+            worn.append(name)
+        self.settings.ui.worn = {**(self.settings.ui.worn if isinstance(self.settings.ui.worn, dict) else {}), folder: worn}
+        self.settings.save()
+        self._apply_worn()
+
+    def _apply_worn(self) -> None:
+        """After any change of the picture or of the choice: she wears what the user chose for THIS model."""
+        worn = self.settings.ui.worn.get(self.settings.ui.avatar, []) if isinstance(self.settings.ui.worn, dict) else []
+        self.avatar.set_worn(worn if isinstance(worn, list) else [])
+
     def _switch_drone(self, character_id: str) -> None:
         character = self._apply_drone(character_id)
         self._on_bubble(f"{character.line('greeting', 'Привет!')} Зови: «{character.call_name}».", "status")
@@ -655,22 +688,25 @@ class NoriApp:
         w, h = self.avatar.width(), self.avatar.height()
         areas = [s.availableGeometry() for s in QApplication.screens()]
         area = next((a for a in areas if a.contains(anchor)), QApplication.primaryScreen().availableGeometry())
-        x, y = anchored((anchor.x(), anchor.y()), (w, h), (area.left(), area.top(), area.right(), area.bottom()))
+        # the anchor is the desk; a model with a tail has room under it, which is part of the window but not of "where"
+        x, y = anchored((anchor.x(), anchor.y() + self.avatar.below), (w, h), (area.left(), area.top(), area.right(), area.bottom()))
         self.avatar.move(x, y)
         self.settings.ui.x, self.settings.ui.y = x, y
         self.settings.save()
 
     def _set_character(self, folder: str, announce: bool = True) -> None:
         old = self.avatar.frameGeometry()
-        anchor = QPoint(old.center().x(), old.bottom())
+        anchor = QPoint(old.center().x(), old.bottom() - self.avatar.below)  # the desk's lower edge, not the window's
         name = self.avatar.load_avatar(data_dir() / "avatar" / folder)
         if not name:
             self._on_bubble("Не получилось загрузить этого персонажа.", "error")
             self.avatar.load_avatar(data_dir() / "avatar" / self.settings.ui.avatar)
+            self._apply_worn()
             self._move_to_anchor(anchor)
             return
         self.settings.ui.avatar = folder
         self.settings.save()
+        self._apply_worn()
         icon = self._icon()
         self.tray.setIcon(icon)
         self.app.setWindowIcon(icon)
@@ -947,6 +983,7 @@ class NoriApp:
 
     def _reload_portrait(self) -> None:
         name = self.avatar.load_avatar(data_dir() / "avatar" / self.settings.ui.avatar)
+        self._apply_worn()
         found = self.avatar.load_portraits(data_dir())
         if name:
             text = f"Образ загружен: {name}."

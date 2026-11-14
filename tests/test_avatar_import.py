@@ -379,6 +379,7 @@ def model_with_parts(tmp_path):
         sprite(34, 32, "HEAD", image=9, position=Vec((0.0, -8.0))),  # the face plate: 6 x 6, y -11 .. -5 (in the torso's frame)
         sprite(5, 32, "MOUTHS"),
         sprite(6, 5, "M", image=4, position=Vec((0.0, -6.0))),
+        only(sprite(36, 32, "GLASSES", image=2, position=Vec((0.0, -8.0)))),  # drawn, but no toggle shows it
         sprite(35, 32, "FH1", image=5, position=Vec((0.0, -10.0))),
         only(sprite(40, 0, "ARMS"), 5, 6),
         only(sprite(41, 40, "ARMS_GAME", image=10, position=Vec((0.0, 4.0))), 6),
@@ -404,7 +405,8 @@ def test_a_model_with_parts_is_imported_part_by_part(tmp_path):
     profile.desk, profile.hide = "TABLE", ["DD TAIL", "TAIL"]
     profile.parts = Parts(head="BODY/BODY/HEAD", back=["BODY/BACK HAIR"], face="BODY/BODY/HEAD/HEAD",
                           arms={"game": "ARMS/ARMS_GAME", "afk": "ARMS/ARMS_AFK"},
-                          tails={"pet": "TAIL", "cable": "DD TAIL"}, ears=["BODY/BODY/HEAD/EAR"])
+                          tails={"pet": "TAIL", "cable": "DD TAIL"}, ears=["BODY/BODY/HEAD/EAR"],
+                          accessories={"glasses": "BODY/BODY/HEAD/GLASSES"})
     manifest = import_model(model_with_parts(tmp_path), profile, tmp_path / "out")
     default, sleep = manifest["outfits"]["default"], manifest["outfits"]["sleep"]
     assert all(len(default[role]) == 1 for role in ("back", "body", "mid", "top", "desk")) and default["arms"] == []
@@ -428,6 +430,10 @@ def test_a_model_with_parts_is_imported_part_by_part(tmp_path):
     assert full[0] == "tail" and full[-2:] == ["arms", "desk"] and full.index("ears") == full.index("eyes") - 1
     assert [p.role for p in rig.compose("idle", arms="nothing", tail="nothing")] == plain  # an unknown part is not an error
     assert all((tmp_path / "out" / f).is_file() for f in rig.files()) and "tail_pet.png" in rig.files()
+    # what no toggle shows is something to put on: not in the plain figure, over the mouth and under the front hair when worn
+    assert list(extras["accessories"]) == ["glasses"] and "wear" not in plain and "wear_glasses.png" in rig.files()
+    worn = [p.role for p in rig.compose("idle", wear=("glasses", "a hat she does not have"))]
+    assert worn.count("wear") == 1 and worn.index("mouth") < worn.index("wear") < worn.index("top")
 
 
 def test_the_real_mini_models_have_their_parts_when_the_art_is_here(tmp_path):
@@ -439,10 +445,11 @@ def test_the_real_mini_models_have_their_parts_when_the_art_is_here(tmp_path):
     art = Path(__file__).resolve().parents[2] / "dronedesk-promo" / "source-art"
     if not (art / "MINIV.pngRemix").is_file():
         pytest.skip("the artist's models are not on this machine")
-    for file_name, tails in (("MINIV", {"pet", "cable"}), ("MINIUZI", {"pet"})):
+    for file_name, tails, accessories in (("MINIV", {"pet", "cable"}, ["glasses"]), ("MINIUZI", {"pet"}, [])):
         source = art / f"{file_name}.pngRemix"
         profile = mini_profile(Model.load(source), "x", "X")
         manifest = import_model(source, profile, tmp_path / file_name)
         extras = manifest["extras"]
         assert set(extras["arms"]) == {"afk", "game", "tablet"} and set(extras["tails"]) == tails and extras["ears"]
+        assert list(extras["accessories"]) == accessories  # V's glasses, which no toggle of her model shows
         assert all(len(manifest["outfits"]["default"][role]) == 1 for role in ("back", "body", "bottom", "mid", "top", "desk"))

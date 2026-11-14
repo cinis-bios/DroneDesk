@@ -181,6 +181,7 @@ class UiConfig:
     night_quiet: bool = True  # 23:00-05:00 (local time): no remarks unasked, answers without her extra words
     usage_stats: bool = False  # count what SHE opens (names and numbers only, data folder) and tell it once a week
     intro_seen: bool = False  # the full intro and the drone selection run once; the tray reopens them
+    worn: dict = field(default_factory=dict)  # avatar folder -> the accessories the user put on her (["glasses"])
     intro_on_start: bool = True  # every later start: the short intro (ui/intro.py), about 3 s, any key ends it
     language: str = "ru"  # "ru" | "en": commands, her lines, the voice, the interface (nori/i18n.py)
     clock_format: str = "auto"  # "auto" (24 h in Russian, 12 h in English) | "24h" | "12h"

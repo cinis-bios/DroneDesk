@@ -71,6 +71,7 @@ MAX_PARTICLES = 5  # notes over her while music plays, "z" while she sleeps
 NOTE_LIFE_S, Z_LIFE_S, Z_EVERY_S = 1.7, 3.2, 2.6
 TAIL_SWING = 8  # canvas pixels kept under the longest tail, for its swing
 ARMS_RISE_S = 0.25  # the arms come up from behind the desk in this time
+EYES_DOWN = 5.0  # canvas pixels the eyes drop to look at the tablet or the controller in her hands
 ARMS_RISE = 22.0  # ...from this many canvas pixels lower (still behind the desk's top, never under it)
 BELOW_DESK = 6  # window pixels under the desk, for the level line
 
@@ -208,6 +209,7 @@ class Avatar(QWidget):
         self._drag_lean = 0.0  # degrees: she swings against the direction she is dragged in
         self._below = 0  # window pixels under the desk, for a tail
         self._arms: tuple[str | None, float] = (None, 0.0)  # (which arms are out, since when)
+        self.worn: tuple[str, ...] = ()  # the accessories the user put on her (the model's own: V's glasses)
         self.accent: QColor | None = None  # the drone's colour, for the notes (None: the state's colour)
         self.timer_text = ""  # the nearest timer's countdown ("4:12"), shown on a small chip in the corner
         self._portraits: dict[UiState | None, QPixmap] = {}
@@ -931,6 +933,26 @@ class Avatar(QWidget):
             return False
         return self.motion.watchful or self.anim.pose is not Anim.MUSIC_LISTENING
 
+    def set_worn(self, names) -> None:
+        """What the user put on her, by the names her model has; an unknown name is dropped, not kept for later."""
+        have = self.rig.accessories if self.rig is not None else {}
+        self.worn = tuple(name for name in dict.fromkeys(names or ()) if name in have)
+        self.update()
+
+    @property
+    def below(self) -> int:
+        """Window pixels under the desk (room for a tail). The desk, not the window's lower edge, is where she stands:
+        whatever places her or something next to her goes by `frameGeometry().bottom() - below`."""
+        return self._below
+
+    def _eyes_on_work(self, now: float, arms: str | None) -> tuple[float, float]:
+        """(dx, dy) in canvas pixels for the eyes while her hands are busy: down at the tablet or the controller, with
+        the small steps of reading a line. Eased in with the arms coming up."""
+        if arms is None:
+            return 0.0, 0.0
+        there = smooth((_now() - self._arms[1]) / ARMS_RISE_S)
+        return math.sin(now * 2.6) * (2.0 if arms == "tablet" else 0.8) * there, EYES_DOWN * there
+
     def _floor(self) -> float:
         """The row of the desk's lower edge in the window: what she leans, stretches and squashes about."""
         return self.height() - BELOW_DESK - self._below
@@ -1114,10 +1136,15 @@ class Avatar(QWidget):
             self._arms = (arms, _now())
         tail, tail_angle = self._tail_now(now, moving, reduced)
         placed = rig.compose(look_name, blink=blink, level=level, beat=beat, eyes=eyes, arms=arms, tail=tail,
-                             ears=self._ears_now(moving, reduced))
+                             ears=self._ears_now(moving, reduced), wear=self.worn)
 
         # Eyes wander while she works; the whole figure bounces a little with the loudness, like a PNGtuber.
-        eye_dx = math.sin(now * 2.4) * 16 * float(look.get("scan", 0.0)) * factor if moving and not reduced else 0.0
+        # The scanning eyes mean "working it out" for a model with nothing in her hands. With the tablet out she reads
+        # it: looking from side to side over it was looking at nothing.
+        work_dx, eye_dy = self._eyes_on_work(now, arms) if moving else (0.0, 0.0)
+        scan = 0.0 if arms is not None else float(look.get("scan", 0.0))
+        eye_dx = math.sin(now * 2.4) * 16 * scan * factor if moving and not reduced else 0.0
+        eye_dx += work_dx * factor
         eye_dx += (glance + (self._react_glance() if moving else 0.0)) * 9 * factor
         if moving and not reduced and self._watches_cursor(look_name):
             eye_dx += self._cursor_follow() * 9 * factor  # the eyes follow the mouse
@@ -1172,6 +1199,8 @@ class Avatar(QWidget):
             pixmap = self._scaled(piece.file, factor)
             ex = eye_dx if role == "eyes" else arms_dx * factor if role == "arms" else 0.0
             ey = head_dy if role in HEAD_ROLES and rig.head_pivot is not None else arms_dy if role == "arms" else 0.0
+            if role == "eyes":
+                ey += eye_dy
             p.drawPixmap(QPointF(origin.x() + piece.x * factor + ex + dx * factor, origin.y() + (piece.y + lift + ey) * factor), pixmap)
         p.resetTransform()
         p.setClipping(False)

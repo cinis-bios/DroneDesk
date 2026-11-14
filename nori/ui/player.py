@@ -500,7 +500,8 @@ class MediaPlayer(QWidget):
             pos = QPoint(self.cfg.x, self.cfg.y)
         else:
             a = self.avatar.frameGeometry()
-            pos = QPoint(a.left() - self.width() - 4, a.bottom() - self.height() - 6)
+            # beside the desk: the room a tail takes under it is part of her window, not of where she stands
+            pos = QPoint(a.left() - self.width() - 4, a.bottom() - getattr(self.avatar, "below", 0) - self.height() - 6)
         screen = QApplication.screenAt(self.avatar.frameGeometry().center()) or QApplication.primaryScreen()
         area = screen.availableGeometry()
         x = max(area.left(), min(pos.x(), area.right() - self.width() + 1))

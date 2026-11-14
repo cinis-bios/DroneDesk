@@ -375,7 +375,7 @@ def parts_avatar(avatar, tmp_path):
         "extras": {"head_pivot": [50, 44], "arms": {"game": [piece("arms", 35, 52, 30, 12)], "tablet": [piece("arms", 35, 52, 30, 12)]},
                    "tails": {"pet": {"pieces": [piece("tail", 47, 70, 6, 50)], "pivot": [50, 72]},
                              "cable": {"pieces": [piece("tail", 47, 70, 6, 40)], "pivot": [50, 72]}},
-                   "ears": [piece("ears", 35, 0, 30, 10)]},
+                   "ears": [piece("ears", 35, 0, 30, 10)], "accessories": {"glasses": [piece("eye", 44, 19, 12, 7)]}},
     }
     (folder / "avatar.json").write_text(json.dumps(manifest), encoding="utf-8")
     plain_height = None
@@ -469,3 +469,25 @@ def test_only_the_watchful_one_follows_the_mouse_during_a_song(parts_avatar):
     a._tick()
     a.set_motion(next(c for c in ROSTER if c.id == "uzi").motion)
     assert a._watches_cursor("idle")
+
+
+def test_with_the_tablet_out_her_eyes_are_on_it_not_wandering(parts_avatar):
+    from nori.ui.avatar import ARMS_RISE_S, EYES_DOWN
+
+    a = parts_avatar
+    assert a._eyes_on_work(0.0, None) == (0.0, 0.0)
+    a._arms = ("tablet", a.clock.now)
+    assert a._eyes_on_work(0.0, "tablet")[1] == 0.0  # the tablet is only coming up: the eyes go down with it
+    a.clock.now += ARMS_RISE_S
+    reading = [a._eyes_on_work(t / 10, "tablet") for t in range(30)]
+    assert all(dy == EYES_DOWN for _dx, dy in reading)  # down, and they stay down
+    assert max(abs(dx) for dx, _dy in reading) <= 2.0  # the steps of reading a line, not a look across the room
+
+
+def test_she_wears_only_what_her_model_has_and_the_desk_is_where_she_stands(parts_avatar):
+    a = parts_avatar
+    a.set_worn(["glasses", "a hat", "glasses"])
+    assert a.worn == ("glasses",)
+    a.set_worn(None)
+    assert a.worn == ()
+    assert a.below == a._below > 0
