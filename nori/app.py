@@ -773,6 +773,7 @@ class NoriApp:
         color = accent_for(character_id, self.settings.media.nori_accent)
         ui_dialogs.set_accent(color)
         self.bubble.set_accent(color)
+        self.avatar.set_accent(color)  # the notes over her while music plays
         menu = getattr(self, "menu", None)
         if menu is not None:
             menu.setStyleSheet(ui_dialogs.menu_style())

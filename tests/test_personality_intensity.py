@@ -58,4 +58,4 @@ def test_the_avatar_does_no_idle_numbers_at_zero(monkeypatch):
     assert a._react[0] == ""
     a.personality = 1.0
     a._idle_act()
-    assert a._react[0] in ("roll", "yawn")
+    assert a._react[0] in ("roll", "yawn", "peek", "stretch", "look")  # her own number, or one any drone does

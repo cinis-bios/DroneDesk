@@ -9,8 +9,9 @@ No Qt and no drawing here: the widget (ui/avatar.py) asks this module what she i
   click. One at a time, each with a priority: a stronger clip interrupts a weaker one, a weaker one that arrives while a
   stronger plays is dropped. Nothing is queued, so a burst of events cannot pile up moves that play out later.
 
-What the pictures allow decides what a clip may be (characters.Motion): the whole figure shifts, hops and tilts, the eyes
-change to one of her own sets. There is no separate head and no new expression, and nothing here pretends otherwise.
+What the pictures allow decides what a clip may be (characters.Motion): the whole figure shifts, hops, tilts, and is
+squashed or stretched a few percent from the desk up; the eyes change to one of her own sets and can look aside. There is
+no separate head and no new expression, and nothing here pretends otherwise.
 """
 
 from __future__ import annotations
@@ -83,6 +84,10 @@ CLIPS = _clips(
     Clip("charge", Anim.TOUCH, 0.7, 30),
     Clip("click", Anim.TOUCH, 0.35, 30),
     Clip("land", Anim.TOUCH, 0.4, 30),
+    Clip("wiggle", Anim.HAPPY, 0.9, 10),  # a quick shake of delight: the flourish every few bars of a song
+    Clip("peek", Anim.IDLE_ACT, 2.4, 10, "wide"),  # sinks behind the desk and pops back up
+    Clip("stretch", Anim.IDLE_ACT, 1.9, 10),  # grows tall for a moment, as after sitting long
+    Clip("look", Anim.IDLE_ACT, 2.2, 10),  # looks to one side, then the other
     Clip("roll", Anim.IDLE_ACT, 1.4, 10, "angry"),
     Clip("smirk", Anim.IDLE_ACT, 1.4, 10, "angry"),
     Clip("bounce", Anim.IDLE_ACT, 1.2, 10),
@@ -96,6 +101,35 @@ UNKNOWN = Clip("", Anim.TOUCH, 0.5, 20)  # a kind nobody described: a short neut
 def clip_of(kind: str) -> Clip:
     known = CLIPS.get(kind)
     return known if known is not None else Clip(kind, UNKNOWN.anim, UNKNOWN.length, UNKNOWN.priority)
+
+
+COMMON_ACTS = ("peek", "stretch", "look")  # idle numbers any drone may do, besides her own (Motion.act)
+
+
+@dataclass(frozen=True)
+class Dance:
+    """How a drone moves to music, in her temperament (characters.Motion.dance names one)."""
+
+    nod: float = 1.0  # the dip and squash on each beat
+    hop: float = 0.0  # a small jump on each beat
+    lean: float = 1.0  # the tilt from side to side
+    every: int = 1  # beats between changes of side (2 = half-time, 4 = holds a side for a bar)
+
+
+DANCES = {
+    "nod": Dance(),  # Uzi: head down on the beat, side to side
+    "bounce": Dance(nod=0.7, hop=1.0, lean=0.8),  # N: hops on every beat
+    "cool": Dance(nod=0.6, lean=0.9, every=4),  # V: holds a lean for a bar, barely nods
+    "tap": Dance(nod=0.8, lean=0.0),  # J: small exact nods, never a sway
+    "sway": Dance(nod=0.2, lean=1.5, every=2),  # Cyn: slow and wide, half-time
+}
+GROOVE_PERIOD_S = 0.6  # 100 beats a minute: the steady beat she keeps when the music has none she can hear
+BEAT_QUIET_S = 2.5  # this long without a heard beat and she keeps her own
+FLOURISH_BEATS = 16  # a wiggle every so many beats
+
+
+def dance_of(name: str) -> Dance:
+    return DANCES.get(name, DANCES["nod"])
 
 
 def smooth(x: float) -> float:

@@ -208,3 +208,138 @@ def test_asleep_stays_cheap(avatar):
     assert avatar._react[0] == "settle" and avatar._timer.interval() >= 250
     avatar.flash(True)
     assert avatar._react[0] == "settle"  # a result bubble while she sleeps does not make her nod
+
+
+# ------------------------------------------------------------------ 14.11.2026: dance, squash and stretch, particles
+
+def test_every_drone_has_a_dance_and_the_common_idle_numbers_are_clips():
+    from nori.characters import ROSTER
+    from nori.ui.animation import COMMON_ACTS, DANCES
+
+    assert all(c.motion.dance in DANCES for c in ROSTER)
+    assert len({c.motion.dance for c in ROSTER if c.selectable}) >= 4  # they do not all move alike
+    assert all(kind in CLIPS for kind in (*COMMON_ACTS, "wiggle"))
+
+
+def test_she_keeps_her_own_beat_when_none_is_heard_and_takes_a_heard_one_at_once(avatar):
+    from nori.ui.animation import BEAT_QUIET_S, GROOVE_PERIOD_S
+
+    avatar.set_music(True, 0.0)  # an external player: its sound is never captured
+    assert avatar._beats == 0
+    for _ in range(40):
+        avatar.clock.now += 0.1
+        avatar.set_music(True, 0.0)
+        avatar._tick()
+    assert 5 <= avatar._beats <= 8  # 4 s at one beat every 0.6 s
+    before = avatar._beats
+    avatar.set_music(True, 1.0)  # the local file's own beat
+    assert avatar._beats == before + 1 and avatar._beat()[1] == 1.0
+    avatar.set_music(True, 1.0)  # the same pulse still high: not a second beat
+    assert avatar._beats == before + 1
+    avatar.clock.now += GROOVE_PERIOD_S + 0.05
+    avatar._tick()
+    assert avatar._beats == before + 1  # a beat was heard a moment ago: she waits for the next real one
+    avatar.clock.now += BEAT_QUIET_S
+    avatar._tick()
+    assert avatar._beats == before + 2
+
+
+def test_the_dance_changes_side_on_the_beat_and_nothing_of_it_is_left_when_the_music_stops(avatar):
+    avatar.music_intensity = 1.0
+    avatar.set_music(True, 0.0)
+    avatar.clock.now += 1.0
+    sides = []
+    for _ in range(4):
+        avatar.set_music(True, 1.0)
+        avatar.clock.now += 0.4
+        avatar.set_music(True, 0.0)
+        sides.append(avatar._dance(0.0, avatar.motion, 1.0)[2] > 0)  # now = 0: the slow sway is out of it
+    assert sides in ([True, False, True, False], [False, True, False, True])
+    assert avatar._squash(0.0, 0.0, True, False, False) == pytest.approx(1.0, abs=0.01)  # 0.4 s after the beat
+    avatar.set_music(True, 1.0)
+    assert avatar._squash(0.0, 0.0, True, False, False) < 0.99  # on the beat she dips
+    avatar.set_music(False, 0.0)
+    avatar.clock.now += BLEND_S + 0.01
+    assert avatar._body_offset(0.0, True, False, False)[2] == 0.0
+
+
+def test_one_bar_in_four_she_listens_with_her_eyes_closed_and_every_few_bars_she_wiggles(avatar):
+    from nori.ui.animation import FLOURISH_BEATS
+
+    avatar.set_music(True, 0.0)
+    avatar.clock.now += 1.0
+    closed = []
+    for beat in range(1, FLOURISH_BEATS + 1):
+        avatar.set_music(True, 1.0)
+        avatar.set_music(True, 0.0)
+        if beat < FLOURISH_BEATS:
+            closed.append(avatar._vibing())
+        avatar.clock.now += 0.5
+    assert closed[7:11] == [True] * 4 and not any(closed[:7]) and not any(closed[11:])
+    assert avatar._react[0] == "wiggle"
+
+
+def test_notes_rise_while_music_plays_and_a_z_while_she_sleeps_and_never_many(avatar):
+    from nori.ui.avatar import MAX_PARTICLES
+
+    avatar.set_music(True, 0.0)
+    avatar.clock.now += 1.0
+    for _ in range(30):
+        avatar.set_music(True, 1.0)
+        avatar.set_music(True, 0.0)
+        avatar.clock.now += 0.05
+    assert 1 <= len(avatar._particles) <= MAX_PARTICLES and all(p[0] in "♪♫" for p in avatar._particles)
+    avatar.set_music(False, 0.0)
+    assert avatar._particles == []
+    avatar.set_state(State.SLEEPING)
+    for _ in range(12):
+        avatar.clock.now += 1.0
+        avatar._tick()
+    assert avatar._particles and all(p[0] == "z" for p in avatar._particles)
+    avatar.set_animation("reduced")
+    avatar._particles.clear()
+    avatar.set_state(State.WAITING)
+    avatar.clock.now += 5
+    avatar.set_music(True, 0.0)
+    avatar.clock.now += 1.0
+    for _ in range(8):
+        avatar.set_music(True, 1.0)
+        avatar.set_music(True, 0.0)
+        avatar.clock.now += 0.3
+    assert avatar._particles == []  # the calm mode: no notes
+
+
+def test_a_hop_stretches_up_and_squashes_on_landing_and_the_calm_mode_keeps_her_shape(avatar):
+    avatar.react("click")
+    length = CLIPS["click"].length
+    avatar.clock.now += length * 0.25
+    assert avatar._squash(0.0, 0.0, True, False, False) > 1.02
+    avatar.clock.now += length * 0.5
+    assert avatar._squash(0.0, 0.0, True, False, False) < 0.98
+    assert avatar._squash(0.0, 0.0, True, True, False) == 1.0
+    assert avatar._squash(0.0, 0.0, False, False, False) == 1.0
+    avatar.clock.now += length
+    assert avatar._squash(0.0, 0.0, True, False, False) == pytest.approx(1.0, abs=0.01)
+
+
+def test_peek_goes_down_and_comes_back_and_look_turns_her_eyes_both_ways(avatar):
+    avatar.react("peek")
+    length = CLIPS["peek"].length
+    avatar.clock.now += length * 0.4
+    assert offset(avatar)[1] > 15  # down behind the desk
+    avatar.clock.now += length * 0.7
+    assert offset(avatar)[1] == pytest.approx(0.0, abs=0.01)
+    avatar.react("look")
+    avatar.clock.now += CLIPS["look"].length * 0.25
+    one = avatar._react_glance()
+    avatar.clock.now += CLIPS["look"].length * 0.5
+    other = avatar._react_glance()
+    assert one > 0.9 and other < -0.9
+
+
+def test_carried_by_the_mouse_she_swings_and_the_swing_dies_away(avatar):
+    avatar._drag_lean = 3.0
+    assert offset(avatar)[2] == pytest.approx(3.0)
+    for _ in range(40):
+        avatar._tick()
+    assert avatar._drag_lean == 0.0 and offset(avatar)[2] == 0.0

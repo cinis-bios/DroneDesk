@@ -41,6 +41,7 @@ class Motion:
     quirk_every: tuple[float, float] = (14.0, 30.0)
     act: str = ""  # her own idle number: roll | smirk | bounce | tie | stare (nori/ui/avatar.py plays it now and then)
     act_every: tuple[float, float] = (25.0, 55.0)
+    dance: str = "nod"  # how she moves to music: nod | bounce | cool | tap | sway (ui/animation.py::DANCES)
 
 
 @dataclass(frozen=True)
@@ -187,7 +188,7 @@ ROSTER: tuple[Character, ...] = (
         avatar="mini_v", avatar_status="final", voice="RVC «V Rus Dub» (models/rvc/v): установлен; высота подобрана по измерению, на слух не проверена", rvc="v", rvc_pitch=4,
         notes="Бывшая служанка-дрон поместья Элиоттов (UNCERTAIN: подробности прошлого). Тесно связана с N, конфликт с J.",
         wake_words=("ви", "v"), aliases=("вии", "вэ"), weak_aliases=("вы", "в"),
-        motion=Motion(act="smirk", blink=(3.0, 7.0), double_blink=0.05, breath=0.8, tilt=1.6, glance=0.4, react=1.4, hop=1.2, quirks=(("angry", 1.5), ("wide", 0.6)), quirk_every=(10, 22)),
+        motion=Motion(dance="cool", act="smirk", blink=(3.0, 7.0), double_blink=0.05, breath=0.8, tilt=1.6, glance=0.4, react=1.4, hop=1.2, quirks=(("angry", 1.5), ("wide", 0.6)), quirk_every=(10, 22)),
     ),
     Character(
         id="n", name="N",
@@ -217,7 +218,7 @@ ROSTER: tuple[Character, ...] = (
         avatar="mini_n", avatar_status="final", voice="RVC «N Rus Dub» (models/rvc/n): установлен; высота подобрана по измерению, на слух не проверена", rvc="n", rvc_pitch=0,
         notes="Бывший дворецкий-дрон поместья Элиоттов (UNCERTAIN по деталям). Самый близкий для Узи.",
         wake_words=("эн", "n"), aliases=("энн", "эн дрон"), weak_aliases=("н",),
-        motion=Motion(act="bounce", blink=(2.0, 4.5), double_blink=0.3, breath=1.3, tilt=1.4, glance=0.8, react=1.5, hop=1.4, quirks=(("wide", 1.0), ("sad", 0.8)), quirk_every=(12, 24)),
+        motion=Motion(dance="bounce", act="bounce", blink=(2.0, 4.5), double_blink=0.3, breath=1.3, tilt=1.4, glance=0.8, react=1.5, hop=1.4, quirks=(("wide", 1.0), ("sad", 0.8)), quirk_every=(12, 24)),
     ),
     Character(
         id="j", name="J",
@@ -248,7 +249,7 @@ ROSTER: tuple[Character, ...] = (
         notes="Лидер отряда дронов-разборщиков, корпоративный жаргон подтверждается Protagonists Wiki. "
               "Бывшая служанка поместья, связана с Тессой (UNCERTAIN по деталям).",
         wake_words=("джей", "j"), aliases=("джэй", "jay", "дже"),
-        motion=Motion(act="tie", blink=(4.0, 8.0), double_blink=0.0, breath=0.5, tilt=0.4, glance=0.2, react=0.7, hop=0.5, quirks=(("angry", 1.0),), quirk_every=(18, 34)),
+        motion=Motion(dance="tap", act="tie", blink=(4.0, 8.0), double_blink=0.0, breath=0.5, tilt=0.4, glance=0.2, react=0.7, hop=0.5, quirks=(("angry", 1.0),), quirk_every=(18, 34)),
     ),
     Character(
         id="cyn", name="Cyn",
@@ -279,7 +280,7 @@ ROSTER: tuple[Character, ...] = (
               "Тессы. Связь с Абсолютным Решателем намеренно не изображается. UNCERTAIN: точные речевые привычки "
               "(запинки, повторы) не сверены со страницей вики.",
         wake_words=("син", "cyn"), aliases=("цин", "сина"), weak_aliases=("сын", "сим", "семь"),
-        motion=Motion(act="stare", blink=(6.0, 12.0), double_blink=0.0, breath=0.6, tilt=2.2, glance=0.1, react=0.5, hop=0.6, quirks=(("wide", 3.0),), quirk_every=(16, 32)),
+        motion=Motion(dance="sway", act="stare", blink=(6.0, 12.0), double_blink=0.0, breath=0.6, tilt=2.2, glance=0.1, react=0.5, hop=0.6, quirks=(("wide", 3.0),), quirk_every=(16, 32)),
     ),
     Character(
         id="nori", name="Нори",

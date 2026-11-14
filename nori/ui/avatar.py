@@ -39,7 +39,8 @@ from ..assistant import State
 from ..avatar.rig import Rig
 from ..i18n import T
 from ..characters import Motion
-from .animation import Anim, Animator, clip_of, pose_for
+from .animation import (BEAT_QUIET_S, COMMON_ACTS, FLOURISH_BEATS, GROOVE_PERIOD_S, Anim, Animator, clip_of, dance_of, pose_for,
+                        smooth)
 from .uistate import UiState, asleep, to_ui
 
 log = logging.getLogger("nori.avatar")
@@ -66,6 +67,8 @@ MOOD_EYES_S = 4.0  # how long her mood shows in her eyes after a reply
 # cut off by the edge of the window.
 MOVE_UP = 24  # canvas pixels above her: the hop, the lean, the bounce with the voice
 MOVE_SIDE = 16  # canvas pixels at each side: the sway of the head, the shake of an error
+MAX_PARTICLES = 5  # notes over her while music plays, "z" while she sleeps
+NOTE_LIFE_S, Z_LIFE_S, Z_EVERY_S = 1.7, 3.2, 2.6
 BELOW_DESK = 6  # window pixels under the desk, for the level line
 
 COLORS = {
@@ -193,6 +196,14 @@ class Avatar(QWidget):
         self.music_on = False  # the media player plays (nori/ui/player.py): she listens along
         self.music_intensity = 0.5
         self._music_pulse = 0.0
+        self._beats = 0  # beats counted since the music began: which side she leans to, when a flourish is due
+        self._beat_at = -1e9  # when the last beat was (heard, or her own steady one)
+        self._heard_beat_at = -1e9  # when the player last reported a real beat
+        self._music_since = 0.0
+        self._particles: list[tuple[str, float, float, float, float]] = []  # (glyph, born, x 0..1, drift, life)
+        self._next_z = 0.0
+        self._drag_lean = 0.0  # degrees: she swings against the direction she is dragged in
+        self.accent: QColor | None = None  # the drone's colour, for the notes (None: the state's colour)
         self.timer_text = ""  # the nearest timer's countdown ("4:12"), shown on a small chip in the corner
         self._portraits: dict[UiState | None, QPixmap] = {}
         self.load_portraits(portrait_dir)
@@ -326,7 +337,61 @@ class Avatar(QWidget):
             dy -= abs(math.sin(age / length * 2 * math.pi)) * 9.0 * m.hop
         elif kind == "confused":  # leans to one side and comes back (the tilt is in _react_tilt)
             dx += math.sin(math.pi * age / length) * 6.0
+        elif kind == "peek":  # down behind the desk, a pause, up with a small overshoot
+            u = age / length
+            deep = min(40.0, 0.16 * (self.rig.height if self.rig is not None else 200.0))
+            if u < 0.3:
+                dy += deep * smooth(u / 0.3)
+            elif u < 0.55:
+                dy += deep
+            elif u < 0.75:
+                dy += deep * (1.0 - smooth((u - 0.55) / 0.2)) - math.sin(math.pi * (u - 0.55) / 0.2) * 7.0 * m.hop
+            else:
+                dy -= math.sin(math.pi * (u - 0.75) / 0.25) * 3.0 * m.hop
+        elif kind == "stretch":  # rises as she grows tall (the growing itself is in _react_squash)
+            dy -= math.sin(math.pi * age / length) * 4.0
+        elif kind == "wiggle":
+            dx += math.sin(age / length * 4 * math.pi) * 3.0 * (1.0 - age / length)
         return dx * damp, dy * damp
+
+    def _react_squash(self, damp: float) -> float:
+        """How tall the current reaction makes her, 1 = as drawn (above: stretched up from the desk, below: squashed).
+        A hop stretches on the way up and squashes as it lands; a nod and a slump press her down a little."""
+        kind, started, length = self._react
+        age = _now() - started
+        if not kind or age >= length or damp < 1.0:
+            return 1.0
+        u = age / length
+        if kind in ("charge", "click", "wake", "called", "surprised"):
+            return 1.0 + 0.04 * math.sin(2 * math.pi * u)
+        if kind in ("happy", "bounce"):  # two hops
+            return 1.0 + 0.035 * math.sin(4 * math.pi * u)
+        if kind == "timer":
+            return 1.0 + 0.03 * math.sin(age * 18)
+        if kind == "land":  # put down after a drag: lands heavy, springs back
+            return 1.0 - 0.07 * math.sin(math.pi * u) * (1.0 - u) * 2.0
+        if kind in ("success", "track", "tie"):
+            return 1.0 - 0.03 * math.sin(math.pi * u)
+        if kind in ("fail", "settle"):
+            return 1.0 - 0.04 * math.sin(math.pi * u)
+        if kind == "yawn":
+            return 1.0 + 0.035 * math.sin(math.pi * u)
+        if kind == "stretch":
+            return 1.0 + 0.06 * math.sin(math.pi * u) ** 2
+        if kind == "wiggle":
+            return 1.0 + 0.02 * math.sin(8 * math.pi * u)
+        if kind == "peek" and 0.55 <= u < 0.75:
+            return 1.0 + 0.04 * math.sin(math.pi * (u - 0.55) / 0.2)
+        return 1.0
+
+    def _react_glance(self) -> float:
+        """-1..1: where the current reaction turns her eyes ("look": one side, then the other)."""
+        kind, started, length = self._react
+        age = _now() - started
+        if kind != "look" or age >= length:
+            return 0.0
+        u = age / length
+        return math.sin(math.pi * min(1.0, u / 0.5)) if u < 0.5 else -math.sin(math.pi * (u - 0.5) / 0.5)
 
     def _react_tilt(self, damp: float) -> float:
         """Degrees the current reaction leans the whole figure: the only "head" movement one picture allows."""
@@ -338,6 +403,12 @@ class Avatar(QWidget):
             return math.sin(math.pi * age / length) * 2.0 * damp
         if kind == "track":
             return math.sin(2 * math.pi * age / length) * 1.0 * damp
+        if kind == "wiggle":
+            return math.sin(4 * math.pi * age / length) * 2.6 * (1.0 - age / length) * damp
+        if kind == "look":
+            return self._react_glance() * 0.8 * damp
+        if kind == "stretch":
+            return math.sin(2 * math.pi * age / length) * 0.7 * damp
         return 0.0
 
     def _sync_pose(self) -> None:
@@ -425,6 +496,8 @@ class Avatar(QWidget):
         self._boosted = False
         if asleep(self.state):
             fps = 4
+        elif self._press is not None and not self.saving_power:  # held by the mouse: she swings as she is carried
+            fps = 15 if self.animation == "reduced" else 30
         elif self.anim.clip() is not None and not self.saving_power:  # a short move: smooth for its second or so, then back (see _tick); not on a low battery
             fps = 15 if self.animation == "reduced" else 30
             self._boosted = True
@@ -441,6 +514,10 @@ class Avatar(QWidget):
         if self._boosted and self.anim.clip() is None:
             self._apply_rate()  # the short move is over: back to the state's own rate
         self._idle_act()
+        # the swing of being carried dies away: quickly once she is put down, slowly while she is held still
+        self._drag_lean *= (0.7 if self._press is None else 0.9) if abs(self._drag_lean) > 0.05 else 0.0
+        self._music_step()
+        self._particles_step()
         self.color = _mix(self.color, COLORS[self.ui_state], 0.22)
         level = self.voice_level if self.ui_state is UiState.SPEAKING else self.mic_level
         if self.ui_state not in (UiState.SPEAKING, UiState.LISTENING):
@@ -460,6 +537,8 @@ class Avatar(QWidget):
             return
         self._next_act = t + random.uniform(*self.motion.act_every) / max(0.3, self.personality)
         act = "yawn" if self.night() and random.random() < 0.5 else self.motion.act
+        if act != "yawn" and random.random() < 0.35:
+            act = random.choice(COMMON_ACTS)
         if act and self._react[1] + self._react[2] < t:  # not on top of another reaction
             self.react(act)
 
@@ -480,6 +559,7 @@ class Avatar(QWidget):
         if event.button() == Qt.LeftButton:
             self._press = event.globalPosition().toPoint() - self.frameGeometry().topLeft()
             self._dragged = False
+            self._apply_rate()
         elif event.button() == Qt.RightButton:
             self.menu_requested.emit(event.globalPosition().toPoint())
 
@@ -488,6 +568,9 @@ class Avatar(QWidget):
             target = event.globalPosition().toPoint() - self._press
             if (target - self.pos()).manhattanLength() > 3:
                 self._dragged = True
+            if self.animation in ("full", "enhanced"):  # carried to the right, she swings to the left, and back
+                wanted = max(-4.0, min(4.0, -(target.x() - self.pos().x()) * 0.3))
+                self._drag_lean += (wanted - self._drag_lean) * 0.4
             self.move(target)
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
@@ -499,6 +582,7 @@ class Avatar(QWidget):
                 self.clicked.emit()
                 self._count_click()
         self._press = None
+        self._apply_rate()
 
     # ------------------------------------------------------------- render
 
@@ -649,22 +733,161 @@ class Avatar(QWidget):
         tilt += self._react_tilt(damp)
         music = self.anim.weight(Anim.MUSIC_LISTENING)  # fades in and out: she does not start or stop swaying in one frame
         if music > 0.0:
-            # She listens along: a nod on each beat of the local file (or a slow sway for an external player, whose
-            # audio is never captured), in her own temperament (her hop and tilt), scaled by the intensity setting.
-            k = self.music_intensity * damp * music
-            nod = self._music_pulse
-            sway = math.sin(now * 2.1)
-            dy += -nod * 5.0 * m.hop * k + (abs(sway) * -1.5 * k if nod == 0 else 0.0)
-            dx += sway * 1.6 * m.tilt * k
-            tilt += sway * 2.2 * max(0.4, m.tilt) * k + nod * 1.2 * k
+            mdx, mdy, mtilt = self._dance(now, m, self.music_intensity * damp * music)
+            dx, dy, tilt = dx + mdx, dy + mdy, tilt + mtilt
+        if self.animation == "enhanced":  # working something out: the figure leans slowly from side to side
+            tilt += math.sin(now * 0.9) * 0.9 * m.tilt * damp * self.anim.weight(Anim.THINKING)
+        tilt += self._drag_lean * damp
         return dx, dy, tilt
+
+    # ------------------------------------------------------------- music
+
+    def _beat(self) -> tuple[float, float]:
+        """(seconds since the last beat, its pulse 1..0). The beat is the one the player hears in a local file; for a
+        source whose sound is never captured (Yandex Music, Spotify, a browser), or a quiet stretch, her own steady one."""
+        age = max(0.0, _now() - self._beat_at)
+        return age, max(0.0, 1.0 - age / 0.2)
+
+    def _music_step(self) -> None:
+        """Once a tick while she listens along: keep her own beat when none is heard, and the flourish every few bars."""
+        if not self.music_on or self.animation == "off":
+            return
+        t = _now()
+        if t - self._heard_beat_at > BEAT_QUIET_S and t - self._beat_at >= GROOVE_PERIOD_S:
+            late = (t - self._beat_at) % GROOVE_PERIOD_S if t - self._beat_at < 4 * GROOVE_PERIOD_S else 0.0
+            self._on_beat(t - late)
+
+    def _on_beat(self, at: float) -> None:
+        self._beats += 1
+        self._beat_at = at
+        if self.anim.pose is not Anim.MUSIC_LISTENING or self.animation not in ("full", "enhanced") or self.saving_power:
+            return
+        if self._beats % 2 == 0:
+            self._emit("\u266a" if self._beats % 4 else "\u266b", NOTE_LIFE_S)
+        if self._beats % FLOURISH_BEATS == 0 and self.anim.clip() is None and self.personality > 0.0:
+            self.react("wiggle")
+
+    def _dance(self, now: float, m: Motion, k: float) -> tuple[float, float, float]:
+        """(dx, dy, degrees) of listening along, scaled by k (the intensity setting, the calm mode, the fade in and out).
+        On each beat she dips (the squash is in _squash) and comes back up; she leans to one side and changes side every
+        beat, every second one or once a bar, as her temperament has it; under it all, a slow sway."""
+        style = dance_of(m.dance)
+        age, pulse = self._beat()
+        accent = 1.3 if self._beats % 4 == 0 else 1.0
+        side = 1.0 if (self._beats // style.every) % 2 == 0 else -1.0
+        turned = self._beats % style.every == 0  # this beat changed the side: ease across, do not jump
+        lean = side * (2.0 * smooth(age / 0.24) - 1.0) if turned else side
+        sway = math.sin(now * 2.1)
+        dy = pulse * 2.5 * style.nod * accent * k  # the dip
+        dy -= math.sin(math.pi * min(1.0, age / 0.32)) * (1.5 + 5.5 * style.hop) * m.hop * k  # and the way back up
+        dx = (lean * 1.4 * style.lean + sway * 1.0) * m.tilt * k
+        tilt = (lean * 2.0 * style.lean + sway * 0.8) * max(0.4, m.tilt) * k
+        return dx, dy, tilt
+
+    def _vibing(self) -> bool:
+        """One bar in four she listens with her eyes closed."""
+        return (self.animation in ("full", "enhanced") and self.anim.weight(Anim.MUSIC_LISTENING) > 0.9
+                and (self._beats // 4) % 4 == 2 and self.anim.clip() is None)
+
+    # ------------------------------------------------------------- squash and stretch
+
+    def _squash(self, now: float, level: float, moving: bool, reduced: bool, sleeping: bool) -> float:
+        """How tall she is drawn, 1 = as the picture is. She is scaled from the desk up, and made that much narrower or
+        wider, so a stretch reads as reaching up and a squash as weight. A few percent: more would look like rubber."""
+        if not moving or reduced or self.animation == "reduced":
+            return 1.0
+        m = self.motion
+        if sleeping:
+            return 1.0 + 0.012 * math.sin(now * 1.1) * m.breath
+        tall = self._react_squash(1.0)
+        if self.ui_state is UiState.IDLE:
+            tall += 0.007 * math.sin(now * 1.4) * m.breath
+        elif self.ui_state in (UiState.SPEAKING, UiState.LISTENING):
+            tall += (0.02 if self.ui_state is UiState.SPEAKING else 0.012) * level
+        if self.state is State.EXECUTING:
+            since = _now() - self._state_entered
+            if since < 0.4:
+                tall += 0.045 * math.sin(2 * math.pi * since / 0.4)
+        music = self.anim.weight(Anim.MUSIC_LISTENING)
+        if music > 0.0:
+            _age, pulse = self._beat()
+            style = dance_of(m.dance)
+            tall -= pulse * 0.035 * max(style.nod, style.hop) * (1.3 if self._beats % 4 == 0 else 1.0) * self.music_intensity * music
+        return max(0.9, min(1.08, tall))
+
+    def _fit_scale(self, tall: float, dx: float, tilt: float, lift: float) -> tuple[float, float]:
+        """(wide, tall) held to the room the window leaves: a stretch never reaches the top edge, a squash never widens
+        her past the sides, whatever else moves at the same moment."""
+        rig = self.rig
+        if rig is None or rig.desk is None or tall == 1.0:
+            return 1.0, 1.0
+        if tall > 1.0:
+            room_up = MOVE_UP - 3.0 - max(0.0, -lift)
+            tall = min(tall, 1.0 + max(0.0, room_up) / rig.height)
+        wide = 1.0 + (1.0 - tall) * 0.6  # what she loses in height she gains in width, and the other way round
+        if wide > 1.0:
+            room_side = MOVE_SIDE - 3.0 - abs(dx) - rig.height * math.sin(math.radians(abs(tilt)))
+            wide = min(wide, 1.0 + 2.0 * max(0.0, room_side) / rig.width)
+        return wide, tall
+
+    # ------------------------------------------------------------- particles
+
+    def set_accent(self, color: str) -> None:
+        tone = QColor(color)
+        self.accent = tone if tone.isValid() else None
+
+    def _emit(self, glyph: str, life: float) -> None:
+        if len(self._particles) < MAX_PARTICLES:
+            side = random.choice((-1.0, 1.0))
+            self._particles.append((glyph, _now(), 0.5 + side * random.uniform(0.2, 0.3), side * random.uniform(0.02, 0.07), life))
+
+    def _particles_step(self) -> None:
+        t = _now()
+        if self._particles:
+            self._particles = [p for p in self._particles if t - p[1] < p[4]]
+        if asleep(self.state) and self.animation in ("full", "enhanced") and not self.saving_power and t >= self._next_z:
+            self._next_z = t + Z_EVERY_S
+            if self.anim.clip() is None:
+                self._emit("z", Z_LIFE_S)
+
+    def _draw_particles(self, p: QPainter) -> None:
+        """Notes rising beside her while she listens to music, a "z" now and then while she sleeps. Drawn inside the
+        window, well away from its edges, fading in and out."""
+        if not self._particles:
+            return
+        t = _now()
+        w, h = self.width(), self.height()
+        base = max(11.0, 17.0 * self._factor / 0.46) if self.rig is not None else 14.0
+        font = QFont("Segoe UI Symbol")
+        tone = QColor(self.accent if self.accent is not None else self.color).lighter(112)
+        for glyph, born, x, drift, life in self._particles:
+            u = (t - born) / life
+            if not 0.0 <= u < 1.0:
+                continue
+            size = base * (0.8 + 0.5 * u if glyph == "z" else 1.0)
+            font.setPixelSize(max(6, round(size)))
+            font.setBold(glyph == "z")
+            px = max(size, min(w - 2.0 * size, w * (x + drift * u) + math.sin(u * 5.0 + x * 9.0) * 3.0))
+            py = max(size + 5.0, h * (0.42 - 0.3 * u))
+            c = QColor(tone)
+            c.setAlphaF(max(0.0, min(1.0, math.sin(math.pi * u) * 1.4)) * 0.9)
+            p.setFont(font)
+            p.setPen(c)
+            p.drawText(QPointF(px, py), glyph)
 
     def set_music(self, on: bool, pulse: float) -> None:
         """The player says music plays (and the beat pulse of a local file, 0..1). Called ~12 times a second."""
         changed = on != self.music_on
+        if on and pulse > 0.5 and self._music_pulse <= 0.5:  # the player heard a beat in its own file
+            self._heard_beat_at = _now()
+            self._on_beat(_now())
         self.music_on = on
         self._music_pulse = pulse if on else 0.0
         if changed:
+            if on:
+                self._beats, self._beat_at, self._heard_beat_at, self._music_since = 0, -1e9, -1e9, _now()
+            else:
+                self._particles = [p for p in self._particles if p[0] == "z"]
             self._music_off_at = None if on else _now()
             if not on:
                 self._track = ""
@@ -720,6 +943,8 @@ class Avatar(QWidget):
         look_name = rig.look_name(self.ui_state, sleeping, _now() - self._entered)
         look = rig.looks.get(look_name) or rig.looks["idle"]
         blink = moving and self._blinking(bool(look.get("blink", True)) and not sleeping)
+        if moving and not reduced and look_name == "idle" and self._vibing():
+            blink = True  # eyes closed for a bar: she is in the song
         beat = int(now * 9) if moving else 0
         eyes, glance = None, 0.0
         if moving and not reduced and look_name == "idle":
@@ -737,7 +962,7 @@ class Avatar(QWidget):
 
         # Eyes wander while she works; the whole figure bounces a little with the loudness, like a PNGtuber.
         eye_dx = math.sin(now * 2.4) * 16 * float(look.get("scan", 0.0)) * factor if moving and not reduced else 0.0
-        eye_dx += glance * 9 * factor
+        eye_dx += (glance + (self._react_glance() if moving else 0.0)) * 9 * factor
         if moving and not reduced and look_name in ("idle", "listening"):
             eye_dx += self._cursor_follow() * 9 * factor  # the eyes follow the mouse
         bounce = -min(1.0, level) * 20.0 * float(look.get("bounce", 0.0)) * (0.5 if reduced else 1.0) if moving else 0.0
@@ -745,9 +970,13 @@ class Avatar(QWidget):
         if rig.desk is not None:
             dx, tilt = self._keep_inside(dx, tilt, rig.height)
         lift = max(dy + bounce, -self._max_rise)  # never so high that the gap above the desk shows
-        if tilt:  # sway around the bottom centre, where the desk is
+        wide, tall = self._fit_scale(self._squash(now, level, moving, reduced, sleeping), dx, tilt, lift)
+        if rig.desk is not None:  # what sinks behind the desk ("peek", a squash) must not come out under it
+            p.setClipRect(QRectF(0.0, 0.0, self.width(), origin.y() + (rig.desk.y + rig.desk.h) * factor - 1.0))
+        if tilt or tall != 1.0:  # lean, stretch and squash around the bottom centre, where the desk is
             p.translate(self.width() / 2, self.height() - BELOW_DESK)
             p.rotate(tilt)
+            p.scale(wide, tall)
             p.translate(-self.width() / 2, -(self.height() - BELOW_DESK))
         for item in placed:
             piece = item.piece
@@ -757,6 +986,7 @@ class Avatar(QWidget):
             ex = eye_dx if item.role == "eyes" else 0.0
             p.drawPixmap(QPointF(origin.x() + piece.x * factor + ex + dx * factor, origin.y() + (piece.y + lift) * factor), pixmap)
         p.resetTransform()
+        p.setClipping(False)
         for item in placed:
             if item.role == "desk":  # she moves behind the desk, the desk stays
                 p.drawPixmap(QPointF(origin.x() + item.piece.x * factor, origin.y() + item.piece.y * factor),
@@ -764,6 +994,8 @@ class Avatar(QWidget):
 
         if self.ui_state is UiState.PROCESSING and look_name != "processing_long" and moving:
             self._draw_thinking_dots(p, now)
+        if moving and not reduced:
+            self._draw_particles(p)
 
     def _draw_thinking_dots(self, p: QPainter, now: float) -> None:
         """Three small dots in the top right corner while a command is being worked out."""

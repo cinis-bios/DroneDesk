@@ -223,3 +223,20 @@ def test_every_installed_drone_has_more_than_one_mouth_shape_for_talking(qt):
         shapes = {p.piece.file for level in (0.1, 0.3, 0.9) for beat in (0, 1, 2) for p in
                   rig.compose("speaking", level=level, beat=beat) if p.role == "mouth"}
         assert len(shapes) >= 3, character.id  # the closed one, the plain open one, the round one
+
+
+def test_a_stretch_never_reaches_the_top_edge_and_what_sinks_stays_behind_the_desk(desk_avatar):
+    a = desk_avatar
+    a.set_animation("full")
+    a.set_state(State.WAITING)
+    wide, tall = a._fit_scale(1.08, 0.0, 0.0, -20.0)  # stretched while already 20 pixels up: almost no room left
+    assert 1.0 <= tall <= 1.0 + (24 - 3 - 20) / a.rig.height + 1e-9 and wide <= 1.0
+    wide, tall = a._fit_scale(0.9, 12.0, 0.0, 0.0)  # squashed while shifted far aside: she may not widen past the edge
+    assert tall == 0.9 and 1.0 <= wide <= 1.0 + 2 * (16 - 3 - 12) / a.rig.width + 1e-9
+    still = alpha_of(grab(a))
+    edge = desk_edge(still)
+    a._react = ("peek", time.perf_counter() - 1.0, 2.4)  # the middle of it: she is down
+    a.anim.play("peek")
+    sunk = alpha_of(grab(a))
+    assert desk_edge(sunk) == edge
+    assert not (sunk[edge + 1 : edge + 3] > 200).any()  # nothing of her came out under the desk
