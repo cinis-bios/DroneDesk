@@ -353,3 +353,96 @@ def test_the_picture_ends_at_the_desk_and_the_tail_cable_is_not_drawn(tmp_path):
     assert all(p["y"] + p["h"] <= manifest["height"] for parts in outfit.values() for p in parts)  # no cable below the desk
     rig = Rig.load(tmp_path / "out")
     assert rig.desk is not None and [placed.role for placed in rig.compose("idle")][-1] == "desk"  # drawn last
+
+
+# ------------------------------------------------------------------ 14.11.2026: the parts of a model
+
+
+def model_with_parts(tmp_path):
+    """A torso behind a desk, a head of its own (face plate, eyes, mouth, hair), back hair, a controller in the arms that
+    only one toggle shows, animal ears and a tail that only the last toggle shows, and a tail cable."""
+    def only(sprite_dict, *states):
+        sprite_dict["states"] = [state(**{**sprite_dict["states"][0], "visible": i in states}) for i in range(10)]
+        return sprite_dict
+
+    sprites = [
+        sprite(20, 0, "DD TAIL", image=7, position=Vec((0.0, 8.0))),  # 2 x 8: y 4 .. 12, under the desk
+        only(sprite(21, 0, "TAIL", image=7, position=Vec((2.0, 9.0))), 9),
+        sprite(1, 0, "BODY"),
+        sprite(30, 1, "BACK HAIR", image=5, position=Vec((0.0, -4.0))),
+        sprite(31, 1, "BODY", image=1, position=Vec((0.0, 2.0))),  # the torso: 8 x 8, y -2 .. 6
+        sprite(32, 31, "HEAD"),
+        only(sprite(33, 32, "EAR", image=8, position=Vec((0.0, -9.0))), 9),
+        sprite(2, 32, "EYES"),
+        sprite(3, 2, "OPEN", image=2, position=Vec((0.0, -8.0))),
+        sprite(4, 2, "CLOSED", image=3, position=Vec((0.0, -8.0))),
+        sprite(34, 32, "HEAD", image=9, position=Vec((0.0, -8.0))),  # the face plate: 6 x 6, y -11 .. -5 (in the torso's frame)
+        sprite(5, 32, "MOUTHS"),
+        sprite(6, 5, "M", image=4, position=Vec((0.0, -6.0))),
+        sprite(35, 32, "FH1", image=5, position=Vec((0.0, -10.0))),
+        only(sprite(40, 0, "ARMS"), 5, 6),
+        only(sprite(41, 40, "ARMS_GAME", image=10, position=Vec((0.0, 4.0))), 6),
+        only(sprite(42, 40, "ARMS_AFK", image=10, position=Vec((0.0, 4.0))), 5),
+        sprite(9, 0, "TABLE", image=6, position=Vec((0.0, 6.0))),  # 16 x 2: y 5 .. 7
+    ]
+    images = {1: png(8, 8, "#4040ff"), 2: png(4, 2, "#ffffff"), 3: png(4, 1, "#000000"), 4: png(12, 2, "#ff0000"),
+              5: png(4, 3, "#800080"), 6: png(16, 2, "#334455"), 7: png(2, 8, "#111111"), 8: png(6, 3, "#ffcc88"),
+              9: png(6, 6, "#eeeeee"), 10: png(6, 3, "#ff8800")}
+    path = tmp_path / "parts.pngRemix"
+    path.write_bytes(file_bytes(remix(sprites, images)))
+    return path
+
+
+def test_a_model_with_parts_is_imported_part_by_part(tmp_path):
+    from nori.avatar.importer import Parts
+
+    profile = synthetic_profile()
+    profile.eyes_group, profile.mouths_group = "BODY/BODY/HEAD/EYES", "BODY/BODY/HEAD/MOUTHS"
+    profile.eyes = {"normal": {"open": [profile.eyes_group + "/OPEN"], "closed": [profile.eyes_group + "/CLOSED"]}}
+    profile.mouths = {"normal": {slot: [(profile.mouths_group + "/M", i)] for i, slot in enumerate(("closed", "mid", "wide"))}}
+    profile.outfits = {"default": 0, "sleep": 5}
+    profile.desk, profile.hide = "TABLE", ["DD TAIL", "TAIL"]
+    profile.parts = Parts(head="BODY/BODY/HEAD", back=["BODY/BACK HAIR"], face="BODY/BODY/HEAD/HEAD",
+                          arms={"game": "ARMS/ARMS_GAME", "afk": "ARMS/ARMS_AFK"},
+                          tails={"pet": "TAIL", "cable": "DD TAIL"}, ears=["BODY/BODY/HEAD/EAR"])
+    manifest = import_model(model_with_parts(tmp_path), profile, tmp_path / "out")
+    default, sleep = manifest["outfits"]["default"], manifest["outfits"]["sleep"]
+    assert all(len(default[role]) == 1 for role in ("back", "body", "mid", "top", "desk")) and default["arms"] == []
+    assert len(sleep["arms"]) == 1  # the toggle that shows the "AFK" arms carries them in its outfit
+    assert default["body"][0]["w"] == 8 and default["mid"][0]["w"] == 6  # the torso alone; the face plate alone (painted after the eyes)
+    extras = manifest["extras"]
+    assert set(extras["arms"]) == {"game", "afk"} and extras["arms"]["game"][0]["w"] == 6  # posed where its own toggle shows it
+    assert set(extras["tails"]) == {"pet", "cable"} and extras["ears"][0]["h"] == 3
+    cable = extras["tails"]["cable"]["pieces"][0]
+    assert cable["y"] + cable["h"] > manifest["height"]  # it hangs under the picture, and is all there
+    neck_x, neck_y = extras["head_pivot"]
+    plate = default["mid"][0]
+    assert plate["x"] < neck_x < plate["x"] + plate["w"] and plate["y"] + plate["h"] / 2 < neck_y <= plate["y"] + plate["h"]
+
+    rig = Rig.load(tmp_path / "out")
+    ends = [t["pieces"][0]["y"] + t["pieces"][0]["h"] for t in extras["tails"].values()]
+    assert rig.head_pivot == (neck_x, neck_y) and rig.below == max(ends) - manifest["height"]  # room for the longest tail
+    plain = [p.role for p in rig.compose("idle")]
+    assert plain == ["back", "body", "eyes", "mid", "mouth", "top", "desk"]
+    full = [p.role for p in rig.compose("idle", arms="game", tail="pet", ears=True)]
+    assert full[0] == "tail" and full[-2:] == ["arms", "desk"] and full.index("ears") == full.index("eyes") - 1
+    assert [p.role for p in rig.compose("idle", arms="nothing", tail="nothing")] == plain  # an unknown part is not an error
+    assert all((tmp_path / "out" / f).is_file() for f in rig.files()) and "tail_pet.png" in rig.files()
+
+
+def test_the_real_mini_models_have_their_parts_when_the_art_is_here(tmp_path):
+    from pathlib import Path
+
+    from nori.avatar.importer import mini_profile
+    from nori.avatar.remix import Model
+
+    art = Path(__file__).resolve().parents[2] / "dronedesk-promo" / "source-art"
+    if not (art / "MINIV.pngRemix").is_file():
+        pytest.skip("the artist's models are not on this machine")
+    for file_name, tails in (("MINIV", {"pet", "cable"}), ("MINIUZI", {"pet"})):
+        source = art / f"{file_name}.pngRemix"
+        profile = mini_profile(Model.load(source), "x", "X")
+        manifest = import_model(source, profile, tmp_path / file_name)
+        extras = manifest["extras"]
+        assert set(extras["arms"]) == {"afk", "game", "tablet"} and set(extras["tails"]) == tails and extras["ears"]
+        assert all(len(manifest["outfits"]["default"][role]) == 1 for role in ("back", "body", "bottom", "mid", "top", "desk"))

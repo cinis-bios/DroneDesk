@@ -8,6 +8,12 @@ every rule is testable; the widget in ui/avatar.py only paints the answer.
 Draw order is fixed: bottom, eyes, mid, mouth, top, desk. Everything that can
 change (eyes, mouth) is its own picture, so the rest is composed once. The desk
 is its own picture too: the character moves behind it, the desk stays put.
+
+A model with parts (the mini PNGtubers, "extras" in the manifest) is drawn as
+tail, back, body, bottom, ears, eyes, mid, mouth, top, arms, desk: the torso
+("body") apart from the head (HEAD_ROLES, turning about `head_pivot`, the neck),
+arms for an occupation (game, tablet), a tail that swings about its own pivot
+under the desk, and the animal ears. A model without them is drawn as before.
 """
 
 from __future__ import annotations
@@ -22,7 +28,8 @@ from ..ui.uistate import UiState
 log = logging.getLogger("nori.avatar")
 
 FORMAT = 1
-ROLES = ("bottom", "eyes", "mid", "mouth", "top", "desk")
+ROLES = ("back", "body", "bottom", "eyes", "mid", "mouth", "top", "arms", "desk")
+HEAD_ROLES = frozenset({"back", "bottom", "ears", "eyes", "mid", "mouth", "top"})  # what turns with the head
 MAX_SIDE = 8192
 
 
@@ -74,6 +81,14 @@ class Rig:
             name: {slot: [_piece(p) for p in pieces] for slot, pieces in slots.items()}
             for name, slots in manifest["mouths"].items()
         }
+        extras = manifest.get("extras") or {}
+        pivot = extras.get("head_pivot")
+        self.head_pivot: tuple[float, float] | None = (float(pivot[0]), float(pivot[1])) if pivot else None
+        self.arms: dict[str, list[Piece]] = {str(name): [_piece(p) for p in pieces] for name, pieces in (extras.get("arms") or {}).items()}
+        self.tails: dict[str, tuple[list[Piece], tuple[float, float]]] = {
+            str(name): ([_piece(p) for p in tail["pieces"]], (float(tail["pivot"][0]), float(tail["pivot"][1])))
+            for name, tail in (extras.get("tails") or {}).items()}
+        self.ears: list[Piece] = [_piece(p) for p in extras.get("ears") or []]
         self.looks: dict[str, dict] = dict(manifest["looks"])
         if "idle" not in self.looks:
             raise ValueError("avatar needs an 'idle' look")
@@ -102,8 +117,17 @@ class Rig:
         parts = outfit.get("desk") or []
         return parts[0] if parts else None
 
+    @property
+    def below(self) -> int:
+        """How far (canvas pixels) the longest tail hangs under the lower edge of the picture; 0 without tails."""
+        ends = [p.y + p.h for pieces, _pivot in self.tails.values() for p in pieces]
+        return max(0, max(ends) - self.height) if ends else 0
+
     def files(self) -> set[str]:
         out: set[str] = set()
+        out.update(p.file for pieces in self.arms.values() for p in pieces)
+        out.update(p.file for pieces, _pivot in self.tails.values() for p in pieces)
+        out.update(p.file for p in self.ears)
         for outfit in self.outfits.values():
             out.update(p.file for parts in outfit.values() for p in parts)
         for group in (*self.eyes.values(), *self.mouths.values()):
@@ -135,9 +159,10 @@ class Rig:
         return "wide"
 
     def compose(self, look_name: str, *, blink: bool = False, level: float = 0.0, beat: int = 0,
-                eyes: str | None = None) -> list[Placed]:
+                eyes: str | None = None, arms: str | None = None, tail: str | None = None, ears: bool = False) -> list[Placed]:
         """The pictures to draw, back to front. `beat` rotates between equivalent mouth frames; `eyes` swaps in
-        another expression for a moment (a quirk, the wide eyes of a running command) when the model has it."""
+        another expression for a moment (a quirk, the wide eyes of a running command) when the model has it.
+        `arms` (game | tablet), `tail` (pet | cable) and `ears` add those parts when the model has them."""
         look = self.looks.get(look_name) or self.looks["idle"]
         outfit = self.outfits.get(look.get("outfit", "default")) or next(iter(self.outfits.values()))
         eye_set = (self.eyes.get(eyes) if eyes else None) or self.eyes.get(look.get("eyes", "normal")) or next(iter(self.eyes.values()))
@@ -149,10 +174,15 @@ class Rig:
         candidates = mouth_set.get(slot) or mouth_set.get("mid" if slot == "wide" else "closed") or mouth_set.get("closed") or []
         mouth_pieces = [candidates[beat % len(candidates)]] if candidates else []
 
-        placed: list[Placed] = [Placed("bottom", p) for p in outfit.get("bottom", [])]
+        placed: list[Placed] = [Placed("tail", p) for p in (self.tails[tail][0] if tail in self.tails else [])]
+        placed += [Placed("back", p) for p in outfit.get("back", [])]
+        placed += [Placed("body", p) for p in outfit.get("body", [])]
+        placed += [Placed("bottom", p) for p in outfit.get("bottom", [])]
+        placed += [Placed("ears", p) for p in (self.ears if ears else [])]
         placed += [Placed("eyes", p) for p in eye_pieces]
         placed += [Placed("mid", p) for p in outfit.get("mid", [])]
         placed += [Placed("mouth", p) for p in mouth_pieces]
         placed += [Placed("top", p) for p in outfit.get("top", [])]
+        placed += [Placed("arms", p) for p in (self.arms.get(arms) if arms else None) or outfit.get("arms", [])]
         placed += [Placed("desk", p) for p in outfit.get("desk", [])]
         return placed

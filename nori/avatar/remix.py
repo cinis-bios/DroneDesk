@@ -26,7 +26,7 @@ import math
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QImage, QPainter, QTransform
 
 from .godotvar import load_store_var
@@ -186,6 +186,36 @@ class Model:
         if frames:
             out.hframes, out.vframes, out.frame = frames, 1, frame or 0
         return out
+
+    def _chain(self, node: Node) -> list[Node]:
+        chain, cursor = [], node
+        while cursor is not None:
+            chain.append(cursor)
+            cursor = self.by_id.get(cursor.parent)
+        return chain  # the node first, its root last
+
+    def pivot(self, state: int, path: str) -> tuple[float, float]:
+        """Where a sprite's pivot is in the model (the point Remix swings it around): its `position` in its parent."""
+        node = self.find(path)
+        world = QTransform()
+        for item in reversed(self._chain(node)[1:]):
+            world = self._world(world, item, item.states[state])
+        x, y = _vec(node.states[state].get("position"))
+        point = world.map(QPointF(x, y))
+        return point.x(), point.y()
+
+    def shown_in(self, path: str) -> int | None:
+        """The first saved state in which this sprite and every folder above it is visible; None: never."""
+        chain = self._chain(self.find(path))
+        for state in range(len(chain[0].states)):
+            if all(bool(item.states[state].get("visible")) for item in chain):
+                return state
+        return None
+
+    def pictures_under(self, path: str) -> list[Node]:
+        """The sprite itself and everything below it that has a picture, in paint order."""
+        first, last = self.subtree_orders(path)
+        return [n for n in self.order[first:last + 1] if n.image_id and n.image_id in self.images]
 
     @staticmethod
     def _world(parent_world: QTransform, node: Node, st: dict) -> QTransform:

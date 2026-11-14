@@ -22,6 +22,19 @@ from .remix import Layer, Model, RemixError
 
 
 @dataclass
+class Parts:
+    """What a model has besides one figure: a head that is its own group, arms for different occupations, tails, ears.
+    Each is exported as its own picture so that the widget can move it by itself."""
+
+    head: str  # the folder of the head: everything in it moves with the head
+    back: list[str]  # folders of the hair behind the torso: they move with the head too, but are painted first
+    face: str  # the face plate: the neck is measured on it
+    arms: dict[str, str] = field(default_factory=dict)  # "game" | "tablet" | "afk" -> the sprite or folder
+    tails: dict[str, str] = field(default_factory=dict)  # "pet" | "cable" -> the sprite
+    ears: list[str] = field(default_factory=list)  # sprites of the animal ears
+
+
+@dataclass
 class Profile:
     name: str
     title: str
@@ -38,6 +51,7 @@ class Profile:
     credit: str = ""
     pose_state: int = 0  # toggle used to place eyes and mouths
     desk: str = ""  # sprite of the desk: the picture ends at its lower edge (nothing hangs below it)
+    parts: Parts | None = None  # the model's separate parts (the mini PNGtubers have them)
 
 
 # ------------------------------------------------------------------ profiles
@@ -162,10 +176,29 @@ def mini_profile(model: Model, name: str, title: str, credit: str = "") -> Profi
         mouths["normal"]["wide"] = [rounded, plain, rounded]
     rest = lambda table, key, fallback: key if key in table else fallback  # noqa: E731
     awake = {"outfit": "default", "eyes": "normal", "mouth": "normal"}
+    head = "BODY/BODY/HEAD"
+    parts = Parts(head=head, face=head + "/HEAD",
+                  back=[n.path for n in model.find("BODY").children if n.name.upper() in ("HEAD BACK", "BACK HAIR")])
+    arms_folder = next((n for n in model.roots if n.name.upper() == "ARMS"), None)
+    for node in (arms_folder.children if arms_folder is not None else []):
+        for key in ("afk", "game", "tablet"):
+            if key.upper() in node.name.upper():
+                parts.arms[key] = node.path
+    for node in model.order:
+        if not node.image_id:
+            continue
+        if node.name.upper() in ("TAIL", "DOGGO TAIL"):  # the animal tail of the "pet" toggle
+            parts.tails["pet"] = node.path
+        elif node.name.upper() == "DD TAIL":  # the drone's own tail cable (V, N and J have it)
+            parts.tails["cable"] = node.path
+        elif (node.path.startswith(head + "/") and not node.path.startswith((eyes_path + "/", mouths_path + "/"))
+              and not node.states[0].get("visible") and node.states[-1].get("visible")
+              and sum(bool(s.get("visible")) for s in node.states) == 1):
+            parts.ears.append(node.path)  # shown only in the last toggle, with the tail: the animal ears
     return Profile(
         name=name, title=title, crop=(-380.0, -420.0, 840.0, 600.0), scale=0.4, desk="TABLE", eyes_group=eyes_path,
-        # the tail cable ("DD TAIL" in V, N and J) hangs below the desk as a thin dark line: it is not drawn
-        hide=[n.path for n in model.order if n.name.upper() in ("DD TAIL", "TAIL")],
+        # the tails hang below the desk and swing by themselves: each is exported as a part, not into the figure
+        hide=[n.path for n in model.order if n.name.upper() in ("DD TAIL", "TAIL", "DOGGO TAIL")], parts=parts,
         mouths_group=mouths_path, outfits={"default": 0, "sleep": 5}, eyes=eyes, mouths=mouths, mouth_frames=None,
         looks={
             "idle": {**awake, "blink": True},
@@ -288,6 +321,20 @@ def import_model(source: Path, profile: Profile, out_dir: Path) -> dict:
             "top": [l for l in layers if l.order > mouth_last and not is_desk(l)],
             "desk": [l for l in layers if is_desk(l)],  # its own picture: the character moves, the desk does not
         }
+        if profile.parts is not None:  # the head, the torso and the arms apart: each moves by itself
+            spec = profile.parts
+            in_head = lambda l: l.path.startswith(spec.head + "/")  # noqa: E731
+            in_back = lambda l: any(l.path == b or l.path.startswith(b + "/") for b in spec.back)  # noqa: E731
+            in_arms = lambda l: any(l.path == a or l.path.startswith(a + "/") for a in spec.arms.values())  # noqa: E731
+            parts = {
+                "back": [l for l in layers if in_back(l)],
+                "body": [l for l in layers if not (in_head(l) or in_back(l) or in_arms(l) or is_desk(l))],
+                "bottom": [l for l in parts["bottom"] if in_head(l)],
+                "mid": [l for l in parts["mid"] if in_head(l)],
+                "top": [l for l in parts["top"] if in_head(l)],
+                "arms": [l for l in layers if in_arms(l)],
+                "desk": parts["desk"],
+            }
         outfits[name] = {}
         for role, group in parts.items():
             saved = writer.save(render(group), f"{name}_{role}") if group else None
@@ -317,6 +364,37 @@ def import_model(source: Path, profile: Profile, out_dir: Path) -> dict:
                     pieces.append(saved)
             mouths[set_name][slot] = pieces
 
+    extras: dict = {}
+    if profile.parts is not None:
+        spec = profile.parts
+        tall = QRectF(rect.left(), rect.top(), rect.width(), rect.height() + 600.0)  # the tails hang under the desk
+
+        def part(paths: list[str], name: str, area: QRectF = rect) -> list[dict]:
+            """The sprites at `paths` (with all below them), posed as in the toggle that shows them, as one picture."""
+            found = []
+            for path in paths:
+                state = model.shown_in(path)
+                for node in model.pictures_under(path):
+                    found.append(model.layer(profile.pose_state if state is None else state, node.path))
+            saved = writer.save(model.paint(sorted(found, key=lambda l: l.order), area, profile.scale), name) if found else None
+            return [saved] if saved else []
+
+        def canvas(point: tuple[float, float]) -> list[float]:
+            return [round((point[0] - rect.left()) * profile.scale, 1), round((point[1] - rect.top()) * profile.scale, 1)]
+
+        face = model.layer(profile.pose_state, spec.face)
+        image = model.image(face.image_id)
+        plate = face.world.mapRect(QRectF(-image.width() / 2, -image.height() / 2, image.width(), image.height()))
+        extras["head_pivot"] = canvas((plate.center().x(), plate.bottom() - 0.08 * plate.height()))  # the neck
+        extras["arms"] = {name: pieces for name, path in spec.arms.items() if (pieces := part([path], f"arms_{name}"))}
+        extras["tails"] = {}
+        for name, path in spec.tails.items():
+            pieces = part([path], f"tail_{name}", tall)
+            if pieces:
+                state = model.shown_in(path)
+                extras["tails"][name] = {"pieces": pieces, "pivot": canvas(model.pivot(profile.pose_state if state is None else state, path))}
+        extras["ears"] = part(spec.ears, "ears")
+
     manifest = {
         "format": 1,
         "name": profile.title,
@@ -328,6 +406,8 @@ def import_model(source: Path, profile: Profile, out_dir: Path) -> dict:
         "mouths": mouths,
         "looks": profile.looks,
     }
+    if extras:
+        manifest["extras"] = extras
     (tmp / "avatar.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=1), encoding="utf-8")
 
     if out_dir.exists():

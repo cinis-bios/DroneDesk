@@ -74,10 +74,15 @@ def alpha_of(image):
 
 
 def desk_edge(alpha):
-    """The row of the desk's lower edge: the last wide solid row (the level line in the last rows is left out)."""
+    """The row of the desk's lower edge: the last wide solid row that has wide solid rows right above it (the level
+    line under the desk is a row or two thin, wherever it is: a window with room for a tail has it higher up)."""
     h, w = alpha.shape
-    solid = (alpha > 200).sum(axis=1)[: h - 4]
-    return int(np.nonzero(solid > w * 0.4)[0][-1])
+    solid = (alpha > 200).sum(axis=1)[: h - 4] > w * 0.4
+    thick = solid.copy()
+    for back in (1, 2, 3):
+        thick[back:] &= solid[:-back]
+    thick[:3] = False
+    return int(np.nonzero(thick)[0][-1])
 
 
 def test_the_window_leaves_room_for_the_motion_and_centres_her(desk_avatar):

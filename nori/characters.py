@@ -41,6 +41,7 @@ class Motion:
     quirk_every: tuple[float, float] = (14.0, 30.0)
     act: str = ""  # her own idle number: roll | smirk | bounce | tie | stare (nori/ui/avatar.py plays it now and then)
     act_every: tuple[float, float] = (25.0, 55.0)
+    watchful: bool = False  # her eyes follow the mouse even while she listens to music (Cyn watches everything)
     dance: str = "nod"  # how she moves to music: nod | bounce | cool | tap | sway (ui/animation.py::DANCES)
 
 
@@ -280,7 +281,7 @@ ROSTER: tuple[Character, ...] = (
               "Тессы. Связь с Абсолютным Решателем намеренно не изображается. UNCERTAIN: точные речевые привычки "
               "(запинки, повторы) не сверены со страницей вики.",
         wake_words=("син", "cyn"), aliases=("цин", "сина"), weak_aliases=("сын", "сим", "семь"),
-        motion=Motion(dance="sway", act="stare", blink=(6.0, 12.0), double_blink=0.0, breath=0.6, tilt=2.2, glance=0.1, react=0.5, hop=0.6, quirks=(("wide", 3.0),), quirk_every=(16, 32)),
+        motion=Motion(watchful=True, dance="sway", act="stare", blink=(6.0, 12.0), double_blink=0.0, breath=0.6, tilt=2.2, glance=0.1, react=0.5, hop=0.6, quirks=(("wide", 3.0),), quirk_every=(16, 32)),
     ),
     Character(
         id="nori", name="Нори",

@@ -36,10 +36,10 @@ from PySide6.QtGui import (QBrush, QCursor, QColor, QFont, QFontMetricsF, QImage
 from PySide6.QtWidgets import QWidget
 
 from ..assistant import State
-from ..avatar.rig import Rig
+from ..avatar.rig import HEAD_ROLES, Rig
 from ..i18n import T
 from ..characters import Motion
-from .animation import (BEAT_QUIET_S, COMMON_ACTS, FLOURISH_BEATS, GROOVE_PERIOD_S, Anim, Animator, clip_of, dance_of, pose_for,
+from .animation import (BEAT_QUIET_S, COMMON_ACTS, FLOURISH_BEATS, GROOVE_PERIOD_S, PARTY, Anim, Animator, clip_of, dance_of, pose_for,
                         smooth)
 from .uistate import UiState, asleep, to_ui
 
@@ -69,6 +69,9 @@ MOVE_UP = 24  # canvas pixels above her: the hop, the lean, the bounce with the 
 MOVE_SIDE = 16  # canvas pixels at each side: the sway of the head, the shake of an error
 MAX_PARTICLES = 5  # notes over her while music plays, "z" while she sleeps
 NOTE_LIFE_S, Z_LIFE_S, Z_EVERY_S = 1.7, 3.2, 2.6
+TAIL_SWING = 8  # canvas pixels kept under the longest tail, for its swing
+ARMS_RISE_S = 0.25  # the arms come up from behind the desk in this time
+ARMS_RISE = 22.0  # ...from this many canvas pixels lower (still behind the desk's top, never under it)
 BELOW_DESK = 6  # window pixels under the desk, for the level line
 
 COLORS = {
@@ -203,6 +206,8 @@ class Avatar(QWidget):
         self._particles: list[tuple[str, float, float, float, float]] = []  # (glyph, born, x 0..1, drift, life)
         self._next_z = 0.0
         self._drag_lean = 0.0  # degrees: she swings against the direction she is dragged in
+        self._below = 0  # window pixels under the desk, for a tail
+        self._arms: tuple[str | None, float] = (None, 0.0)  # (which arms are out, since when)
         self.accent: QColor | None = None  # the drone's colour, for the notes (None: the state's colour)
         self.timer_text = ""  # the nearest timer's countdown ("4:12"), shown on a small chip in the corner
         self._portraits: dict[UiState | None, QPixmap] = {}
@@ -242,6 +247,7 @@ class Avatar(QWidget):
         self.rig = Rig.load(folder)
         self._pix.clear()
         self._origin, self._max_rise = QPointF(0.0, 0.0), math.inf
+        self._below, self._line_y, self._arms = 0, 3.0, (None, 0.0)
         rig = self.rig
         if rig is None:
             width, height = self._base_width, round(self._base_width * ASPECT)
@@ -252,7 +258,10 @@ class Avatar(QWidget):
             side, top = math.ceil(MOVE_SIDE * self._factor), math.ceil(MOVE_UP * self._factor)
             self._origin = QPointF(side, top)
             width = round(rig.width * self._factor) + 2 * side
-            height = round(rig.height * self._factor) + top + BELOW_DESK
+            if rig.below:  # a tail hangs under the desk: the window is that much taller, the desk stays where it was
+                self._below = math.ceil((rig.below + TAIL_SWING) * self._factor)
+                self._line_y = 3.0 + self._below
+            height = round(rig.height * self._factor) + top + BELOW_DESK + self._below
             self._max_rise = self._measure_rise(rig)
         else:
             if rig.folder.name.startswith("mini_"):  # an older import of a mini character: no separate desk
@@ -538,7 +547,7 @@ class Avatar(QWidget):
         self._next_act = t + random.uniform(*self.motion.act_every) / max(0.3, self.personality)
         act = "yawn" if self.night() and random.random() < 0.5 else self.motion.act
         if act != "yawn" and random.random() < 0.35:
-            act = random.choice(COMMON_ACTS)
+            act = random.choice((*COMMON_ACTS, "game") if self.rig is not None and "game" in self.rig.arms else COMMON_ACTS)
         if act and self._react[1] + self._react[2] < t:  # not on top of another reaction
             self.react(act)
 
@@ -782,7 +791,149 @@ class Avatar(QWidget):
         dy -= math.sin(math.pi * min(1.0, age / 0.32)) * (1.5 + 5.5 * style.hop) * m.hop * k  # and the way back up
         dx = (lean * 1.4 * style.lean + sway * 1.0) * m.tilt * k
         tilt = (lean * 2.0 * style.lean + sway * 0.8) * max(0.4, m.tilt) * k
+        if self.rig is not None and self.rig.head_pivot is not None:
+            tilt *= 0.45  # the head does the leaning (see _head_move): the body only follows
         return dx, dy, tilt
+
+    # ------------------------------------------------------------- the parts: head, arms, tail, ears
+
+    def _react_head(self) -> tuple[float, float]:
+        """(degrees, dy) the current reaction gives the head alone."""
+        kind, started, length = self._react
+        age = _now() - started
+        if not kind or age >= length:
+            return 0.0, 0.0
+        u = age / length
+        arc = math.sin(math.pi * u)
+        if kind == "confused":
+            return 5.0 * arc, 0.0
+        if kind == "look":
+            return self._react_glance() * 3.0, 0.0
+        if kind in ("success", "track", "tie"):  # the nod is the head's now
+            return 0.0, 3.5 * arc
+        if kind == "fail":
+            return -3.0 * arc, 2.5 * arc
+        if kind == "wiggle":
+            return math.sin(4 * math.pi * u) * 4.0 * (1.0 - u), 0.0
+        if kind in ("called", "surprised", "stretch"):
+            return 0.0, -2.0 * arc
+        if kind in ("annoyed", "alarm"):
+            return math.sin(age * 38) * 1.6, 0.0
+        if kind == "yawn":
+            return -2.5 * arc, -1.5 * arc
+        if kind == "game":  # bent over the controller, with the small jerks of someone playing
+            settle = smooth(min(1.0, age / 0.3)) * smooth(min(1.0, (length - age) / 0.3))
+            return math.sin(age * 5.1) * 1.3 * settle, 2.5 * settle
+        if kind == "roll":
+            return math.sin(2 * math.pi * u) * 3.0, 0.0
+        if kind == "smirk":
+            return 3.0 * arc, 0.0
+        return 0.0, 0.0
+
+    def _head_move(self, now: float, level: float, moving: bool, reduced: bool, sleeping: bool) -> tuple[float, float]:
+        """(degrees about the neck, dy in canvas pixels) of the head alone, on top of what the whole figure does. Only a
+        model whose head is its own part has it (the mini PNGtubers): she nods to the beat with her head, tilts it when
+        she listens, bends over the tablet when she thinks, and it bobs a little as she talks."""
+        if not moving or self.rig is None or self.rig.head_pivot is None:
+            return 0.0, 0.0
+        m = self.motion
+        damp = 0.5 if reduced else 1.0
+        if sleeping:
+            return math.sin(now * 0.5) * 0.8 * damp, 1.5
+        tilt, dy = self._react_head()
+        if self.ui_state is UiState.IDLE and not reduced:
+            tilt += math.sin(now * 0.7 + 1.0) * 0.9 * m.tilt  # never quite still
+            dy += math.sin(now * 1.4 - 0.8) * 0.7 * m.breath  # the head follows the breath a moment late
+        tilt += 2.4 * min(1.5, m.react) * self.anim.weight(Anim.LISTENING)  # an ear turned to the speaker
+        thinking = self.anim.weight(Anim.THINKING)
+        tilt += math.sin(now * 1.1) * 1.6 * thinking
+        dy += 2.0 * thinking  # bent over the tablet
+        if self.ui_state is UiState.SPEAKING:
+            tilt += math.sin(now * 5.3) * 1.3 * level
+            dy -= 1.5 * level
+        music = self.anim.weight(Anim.MUSIC_LISTENING)
+        if music > 0.0:
+            style = dance_of(m.dance)
+            age, pulse = self._beat()
+            side = 1.0 if (self._beats // style.every) % 2 == 0 else -1.0
+            lean = side * (2.0 * smooth(age / 0.24) - 1.0) if self._beats % style.every == 0 else side
+            k = self.music_intensity * music
+            tilt += lean * 3.2 * style.lean * max(0.4, m.tilt) * k
+            dy += pulse * 3.5 * style.nod * (1.3 if self._beats % 4 == 0 else 1.0) * k  # the nod itself
+        tilt += self._drag_lean * 0.8
+        return tilt * damp, max(-2.5, dy * damp)  # never so far up that the neck would show
+
+    def _fit_head(self, head_tilt: float, dx: float, tilt: float, lift: float, tall: float) -> float:
+        """The turn of the head held to the room the window leaves at her sides and above her, after everything else."""
+        rig = self.rig
+        if rig is None or rig.head_pivot is None or rig.desk is None or not head_tilt:
+            return head_tilt
+        above = max(1.0, rig.head_pivot[1])  # how much of her is above the neck
+        side = MOVE_SIDE - 3.0 - abs(dx) - rig.height * math.sin(math.radians(abs(tilt)))
+        up = MOVE_UP - 3.0 - max(0.0, -lift) - rig.height * max(0.0, tall - 1.0)
+        most = min(math.degrees(math.asin(max(0.0, min(1.0, side / above)))),
+                   math.degrees(math.asin(max(0.0, min(1.0, up / (rig.width / 2))))))
+        return max(-most, min(most, head_tilt))
+
+    def _arms_now(self, moving: bool, sleeping: bool) -> str | None:
+        """Which arms are out: the tablet while she works something out, the controller while she plays a little.
+        (Asleep, the "AFK" sign is part of that outfit itself.)"""
+        if not moving or sleeping or self.rig is None or not self.rig.arms:
+            return None
+        kind, started, length = self._react
+        if kind == "game" and _now() - started < length and "game" in self.rig.arms:
+            return "game"
+        if self.ui_state is UiState.PROCESSING and "tablet" in self.rig.arms:
+            return "tablet"
+        return None
+
+    def _arms_move(self, now: float, arms: str | None) -> tuple[float, float]:
+        """(dx, dy) of the arms: they come up from behind the desk, then the thumbs work or the pen writes."""
+        if arms is None:
+            return 0.0, 0.0
+        age = _now() - self._arms[1]
+        rise = (1.0 - smooth(age / ARMS_RISE_S)) * ARMS_RISE
+        if arms == "game":
+            left = self._react[1] + self._react[2] - _now()
+            rise = max(rise, (1.0 - smooth(left / ARMS_RISE_S)) * ARMS_RISE)  # and go back down before the number ends
+            return math.sin(now * 13.0) * 0.6, rise + abs(math.sin(now * 17.0)) * 1.2
+        return math.sin(now * 6.0) * 1.2, rise + math.sin(now * 12.0) * 0.4
+
+    def _tail_now(self, now: float, moving: bool, reduced: bool) -> tuple[str | None, float]:
+        """(which tail, its angle in degrees). The drone's own cable hangs and sways under the desk; while music plays or
+        she is delighted, the animal tail of her model is out instead and wags."""
+        rig = self.rig
+        if rig is None or not rig.tails:
+            return None, 0.0
+        kind, started, length = self._react
+        delighted = bool(kind) and kind in PARTY and _now() - started < length
+        music = self.anim.weight(Anim.MUSIC_LISTENING)
+        if moving and not reduced and "pet" in rig.tails and (delighted or music > 0.5):
+            if delighted:
+                return "pet", math.sin(_now() * 17.0) * 13.0
+            age, pulse = self._beat()
+            side = 1.0 if self._beats % 2 == 0 else -1.0
+            return "pet", (side * (2.0 * smooth(age / 0.3) - 1.0) * 10.0 + pulse * 3.0) * self.music_intensity * music
+        if "cable" not in rig.tails:
+            return None, 0.0
+        if not moving:
+            return "cable", 0.0
+        return "cable", math.sin(now * 1.1) * (1.5 if reduced else 3.0) - self._drag_lean * 3.0
+
+    def _ears_now(self, moving: bool, reduced: bool) -> bool:
+        kind, started, length = self._react
+        return bool(moving and not reduced and self.rig is not None and self.rig.ears and kind in PARTY and _now() - started < length)
+
+    def _watches_cursor(self, look_name: str) -> bool:
+        """Her eyes follow the mouse while she idles or listens to the user. In a song they do not: she is in the music.
+        Except the watchful one (Cyn), who keeps an eye on everything."""
+        if look_name not in ("idle", "listening"):
+            return False
+        return self.motion.watchful or self.anim.pose is not Anim.MUSIC_LISTENING
+
+    def _floor(self) -> float:
+        """The row of the desk's lower edge in the window: what she leans, stretches and squashes about."""
+        return self.height() - BELOW_DESK - self._below
 
     def _vibing(self) -> bool:
         """One bar in four she listens with her eyes closed."""
@@ -958,12 +1109,17 @@ class Avatar(QWidget):
             eyes = "sad"  # a low battery: tired eyes
         if moving and eyes is None and not sleeping and self._mood_eyes[0] and _now() < self._mood_eyes[1]:
             eyes = self._mood_eyes[0]  # her mood about what just happened (annoyed, worried, surprised)
-        placed = rig.compose(look_name, blink=blink, level=level, beat=beat, eyes=eyes)
+        arms = self._arms_now(moving, sleeping)
+        if arms != self._arms[0]:
+            self._arms = (arms, _now())
+        tail, tail_angle = self._tail_now(now, moving, reduced)
+        placed = rig.compose(look_name, blink=blink, level=level, beat=beat, eyes=eyes, arms=arms, tail=tail,
+                             ears=self._ears_now(moving, reduced))
 
         # Eyes wander while she works; the whole figure bounces a little with the loudness, like a PNGtuber.
         eye_dx = math.sin(now * 2.4) * 16 * float(look.get("scan", 0.0)) * factor if moving and not reduced else 0.0
         eye_dx += (glance + (self._react_glance() if moving else 0.0)) * 9 * factor
-        if moving and not reduced and look_name in ("idle", "listening"):
+        if moving and not reduced and self._watches_cursor(look_name):
             eye_dx += self._cursor_follow() * 9 * factor  # the eyes follow the mouse
         bounce = -min(1.0, level) * 20.0 * float(look.get("bounce", 0.0)) * (0.5 if reduced else 1.0) if moving else 0.0
         dx, dy, tilt = self._body_offset(now, moving, reduced, sleeping)
@@ -971,20 +1127,52 @@ class Avatar(QWidget):
             dx, tilt = self._keep_inside(dx, tilt, rig.height)
         lift = max(dy + bounce, -self._max_rise)  # never so high that the gap above the desk shows
         wide, tall = self._fit_scale(self._squash(now, level, moving, reduced, sleeping), dx, tilt, lift)
+        if tail is not None:  # behind everything, hanging from under the desk, swinging about its own pivot
+            pivot = rig.tails[tail][1]
+            px, py = origin.x() + pivot[0] * factor, origin.y() + pivot[1] * factor
+            p.translate(px, py)
+            p.rotate(tail_angle)
+            p.translate(-px, -py)
+            for item in placed:
+                if item.role == "tail":
+                    p.drawPixmap(QPointF(origin.x() + item.piece.x * factor, origin.y() + item.piece.y * factor),
+                                 self._scaled(item.piece.file, factor))
+            p.resetTransform()
         if rig.desk is not None:  # what sinks behind the desk ("peek", a squash) must not come out under it
             p.setClipRect(QRectF(0.0, 0.0, self.width(), origin.y() + (rig.desk.y + rig.desk.h) * factor - 1.0))
+        body = QTransform()
         if tilt or tall != 1.0:  # lean, stretch and squash around the bottom centre, where the desk is
-            p.translate(self.width() / 2, self.height() - BELOW_DESK)
-            p.rotate(tilt)
-            p.scale(wide, tall)
-            p.translate(-self.width() / 2, -(self.height() - BELOW_DESK))
+            body.translate(self.width() / 2, self._floor())
+            body.rotate(tilt)
+            body.scale(wide, tall)
+            body.translate(-self.width() / 2, -self._floor())
+        head, head_dy = body, 0.0
+        if rig.head_pivot is not None:  # the head turns about the neck, on top of what the figure does
+            head_tilt, head_dy = self._head_move(now, level, moving, reduced, sleeping)
+            head_tilt = self._fit_head(head_tilt, dx, tilt, lift, tall)
+            if head_dy < 0.0 and rig.desk is not None:  # the head rises only into what room is left above her
+                head_dy = -min(-head_dy, max(0.0, MOVE_UP - 4.0 - max(0.0, -lift) - rig.height * max(0.0, tall - 1.0)))
+            if head_tilt:
+                nx, ny = origin.x() + (rig.head_pivot[0] + dx) * factor, origin.y() + (rig.head_pivot[1] + lift) * factor
+                turn = QTransform()
+                turn.translate(nx, ny)
+                turn.rotate(head_tilt)
+                turn.translate(-nx, -ny)
+                head = turn * body
+        arms_dx, arms_dy = self._arms_move(now, arms)
+        current = None
         for item in placed:
-            piece = item.piece
-            if item.role == "desk":
-                continue  # drawn last, where it stands
+            piece, role = item.piece, item.role
+            if role in ("desk", "tail"):
+                continue  # the desk is drawn last, where it stands; the tail is drawn already
+            wanted = head if role in HEAD_ROLES else body
+            if wanted is not current:
+                p.setTransform(wanted)
+                current = wanted
             pixmap = self._scaled(piece.file, factor)
-            ex = eye_dx if item.role == "eyes" else 0.0
-            p.drawPixmap(QPointF(origin.x() + piece.x * factor + ex + dx * factor, origin.y() + (piece.y + lift) * factor), pixmap)
+            ex = eye_dx if role == "eyes" else arms_dx * factor if role == "arms" else 0.0
+            ey = head_dy if role in HEAD_ROLES and rig.head_pivot is not None else arms_dy if role == "arms" else 0.0
+            p.drawPixmap(QPointF(origin.x() + piece.x * factor + ex + dx * factor, origin.y() + (piece.y + lift + ey) * factor), pixmap)
         p.resetTransform()
         p.setClipping(False)
         for item in placed:

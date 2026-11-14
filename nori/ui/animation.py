@@ -88,6 +88,7 @@ CLIPS = _clips(
     Clip("peek", Anim.IDLE_ACT, 2.4, 10, "wide"),  # sinks behind the desk and pops back up
     Clip("stretch", Anim.IDLE_ACT, 1.9, 10),  # grows tall for a moment, as after sitting long
     Clip("look", Anim.IDLE_ACT, 2.2, 10),  # looks to one side, then the other
+    Clip("game", Anim.IDLE_ACT, 3.0, 10),  # takes out the controller and plays a little (a model with those arms)
     Clip("roll", Anim.IDLE_ACT, 1.4, 10, "angry"),
     Clip("smirk", Anim.IDLE_ACT, 1.4, 10, "angry"),
     Clip("bounce", Anim.IDLE_ACT, 1.2, 10),
@@ -104,6 +105,7 @@ def clip_of(kind: str) -> Clip:
 
 
 COMMON_ACTS = ("peek", "stretch", "look")  # idle numbers any drone may do, besides her own (Motion.act)
+PARTY = frozenset({"happy", "wiggle", "bounce"})  # the moves of delight: the animal ears and the wagging tail show
 
 
 @dataclass(frozen=True)

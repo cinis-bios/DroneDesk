@@ -343,3 +343,129 @@ def test_carried_by_the_mouse_she_swings_and_the_swing_dies_away(avatar):
     for _ in range(40):
         avatar._tick()
     assert avatar._drag_lean == 0.0 and offset(avatar)[2] == 0.0
+
+
+# ------------------------------------------------------------------ 14.11.2026: the parts (head, arms, tail, ears)
+
+@pytest.fixture
+def parts_avatar(avatar, tmp_path):
+    """The avatar with a small model that has every part: a head of its own, arms, both tails, ears."""
+    import json
+
+    from PySide6.QtGui import QColor, QImage
+
+    folder = tmp_path / "mini_parts"
+    folder.mkdir()
+    for name, size in (("body", (30, 40)), ("head", (40, 40)), ("eye", (10, 5)), ("mouth", (8, 3)), ("desk", (80, 20)),
+                       ("arms", (30, 12)), ("tail", (6, 50)), ("ears", (30, 10))):
+        image = QImage(*size, QImage.Format_ARGB32)
+        image.fill(QColor("#8844cc"))
+        image.save(str(folder / f"{name}.png"))
+
+    def piece(file, x, y, w, h):
+        return {"file": f"{file}.png", "x": x, "y": y, "w": w, "h": h}
+
+    manifest = {
+        "format": 1, "name": "Parts", "width": 100, "height": 100,
+        "outfits": {"default": {"body": [piece("body", 35, 40, 30, 40)], "bottom": [piece("head", 30, 5, 40, 40)],
+                                "desk": [piece("desk", 10, 60, 80, 20)]}},
+        "eyes": {"normal": {"open": [piece("eye", 45, 20, 10, 5)], "closed": [piece("eye", 45, 20, 10, 5)]}},
+        "mouths": {"normal": {"closed": [piece("mouth", 46, 32, 8, 3)]}},
+        "looks": {"idle": {"eyes": "normal"}},
+        "extras": {"head_pivot": [50, 44], "arms": {"game": [piece("arms", 35, 52, 30, 12)], "tablet": [piece("arms", 35, 52, 30, 12)]},
+                   "tails": {"pet": {"pieces": [piece("tail", 47, 70, 6, 50)], "pivot": [50, 72]},
+                             "cable": {"pieces": [piece("tail", 47, 70, 6, 40)], "pivot": [50, 72]}},
+                   "ears": [piece("ears", 35, 0, 30, 10)]},
+    }
+    (folder / "avatar.json").write_text(json.dumps(manifest), encoding="utf-8")
+    plain_height = None
+    assert avatar.load_avatar(folder) == "Parts"
+    return avatar
+
+
+def test_a_model_with_a_tail_gets_room_under_the_desk_and_the_desk_stays_where_it_was(parts_avatar):
+    from nori.ui.avatar import BELOW_DESK, TAIL_SWING
+
+    a = parts_avatar
+    assert a.rig.below == 20  # the longer tail ends 20 canvas pixels under the picture
+    assert a._below == pytest.approx((20 + TAIL_SWING) * a._factor, abs=1.0)
+    assert a._floor() == a.height() - BELOW_DESK - a._below  # what she leans about is still the desk, not the window's edge
+    assert a._line_y == 3.0 + a._below
+
+
+def test_the_tablet_is_out_while_she_thinks_and_the_controller_while_she_plays(parts_avatar):
+    a = parts_avatar
+    assert a._arms_now(True, False) is None
+    a.set_state(State.THINKING)
+    assert a._arms_now(True, False) == "tablet"
+    assert a._arms_now(False, False) is None  # animation off: as the picture is
+    a.set_state(State.WAITING)
+    a.clock.now += 5
+    a.react("game")
+    assert a._arms_now(True, False) == "game"
+    a._arms = ("game", a.clock.now)
+    assert a._arms_move(0.0, "game")[1] > 15  # just taken out: still coming up from behind the desk
+    a.clock.now += 1.0
+    assert a._arms_move(0.0, "game")[1] < 3
+    a.clock.now += CLIPS["game"].length
+    assert a._arms_now(True, False) is None
+    assert a._arms_now(True, True) is None  # asleep: the outfit's own "AFK" arms, not these
+
+
+def test_her_cable_hangs_by_default_and_the_animal_tail_and_ears_come_out_for_music_and_delight(parts_avatar):
+    a = parts_avatar
+    assert a._tail_now(0.0, True, False)[0] == "cable" and not a._ears_now(True, False)
+    a.react("happy")
+    name, _angle = a._tail_now(0.0, True, False)
+    assert name == "pet" and a._ears_now(True, False)
+    a.clock.now += 0.05
+    assert a._tail_now(0.0, True, False)[1] != 0.0  # it wags
+    a.clock.now += 5
+    assert a._tail_now(0.0, True, False)[0] == "cable" and not a._ears_now(True, False)
+    a.set_music(True, 0.0)
+    a.clock.now += BLEND_S + 0.01
+    assert a._tail_now(0.0, True, False)[0] == "pet" and not a._ears_now(True, False)  # the tail for a song, the ears only for delight
+    assert a._tail_now(0.0, True, True)[0] == "cable"  # the calm mode keeps her as she is
+    roles = [p.role for p in a.rig.compose("idle", tail="pet", ears=True, arms="game")]
+    assert roles[0] == "tail" and "ears" in roles and roles[-2:] == ["arms", "desk"]
+
+
+def test_the_head_nods_to_the_beat_tilts_to_listen_and_a_plain_model_has_no_head_of_its_own(avatar, parts_avatar):
+    a = parts_avatar
+    a.music_intensity = 1.0
+    a.set_music(True, 0.0)
+    a.clock.now += 1.0
+    a.set_music(True, 1.0)
+    on_beat = a._head_move(0.0, 0.0, True, False, False)
+    a.set_music(True, 0.0)
+    a.clock.now += 0.4
+    after = a._head_move(0.0, 0.0, True, False, False)
+    assert on_beat[1] > after[1] + 2.0  # the nod: down on the beat, back up after it
+    a.set_music(False, 0.0)
+    a.clock.now += 10
+    a._tick()
+    a.set_state(State.LISTENING)
+    a.clock.now += 2
+    assert a._head_move(0.0, 0.0, True, False, False)[0] > 1.5  # an ear to the speaker
+    assert a._head_move(0.0, 0.0, False, False, False) == (0.0, 0.0)
+    assert abs(a._fit_head(40.0, 0.0, 0.0, 0.0, 1.0)) < 20.0  # whatever is asked, held to the room at her sides
+    a.rig.head_pivot = None
+    assert a._head_move(0.0, 0.0, True, False, False) == (0.0, 0.0)
+
+
+def test_only_the_watchful_one_follows_the_mouse_during_a_song(parts_avatar):
+    from nori.characters import ROSTER
+
+    a = parts_avatar
+    assert a._watches_cursor("idle") and a._watches_cursor("listening") and not a._watches_cursor("speaking")
+    a.set_music(True, 0.0)
+    assert not a._watches_cursor("idle")  # in the song: her eyes are her own
+    watchful = [c.id for c in ROSTER if c.motion.watchful]
+    assert watchful == ["cyn"]
+    a.set_motion(next(c for c in ROSTER if c.id == "cyn").motion)
+    assert a._watches_cursor("idle")  # Cyn watches everything, song or not
+    a.set_music(False, 0.0)
+    a.clock.now += 10
+    a._tick()
+    a.set_motion(next(c for c in ROSTER if c.id == "uzi").motion)
+    assert a._watches_cursor("idle")
