@@ -676,6 +676,12 @@ class Engine(ProductivityRules, WorkspaceRules):
     def _named_playlist(self, t: str) -> Outcome | None:
         """Saving a playlist must precede the general 'remember X as Y' rule."""
         verb = r"(?:включи|включить|поставь|запусти|запустить|давай|играй|сыграй)"
+        # "поставь плейлист" with no name is the one that comes with the program: the whole soundtrack, in its order
+        drones = r"(?:дронов[\s-]+убийц\w*|murder\s+drones)"
+        whose = r"(?:весь\s+|наш\s+|мой\s+|свой\s+|этот\s+)?"
+        if re.fullmatch(rf"{verb}\s+{whose}плейлист(?:\s+(?:{drones}|саундтрек\w*|ост|ost))?"
+                        rf"|{verb}\s+{whose}(?:саундтрек\w*|ост|ost)(?:\s+{drones})?", t):
+            return Call("player.soundtrack", intent="player.soundtrack")
         m = re.fullmatch(rf"{verb}\s+(?:мой\s+|свой\s+)?плейлист\s+(?P<name>.+)", t)
         if m:
             return Call("player.playlist", {"name": m.group("name")}, intent="player.playlist")
@@ -699,8 +705,8 @@ class Engine(ProductivityRules, WorkspaceRules):
             return Call("player.view", {"mode": "collapsed"}, intent="player.view")
         if re.fullmatch(r"(?:покажи|открой|разверни)\s+(?:плейлист\w*|список\s+(?:песен|треков)|треклист)", t):
             return Call("player.view", {"mode": "expanded"}, intent="player.view")
-        if re.fullmatch(rf"(?:покажи|открой)\s+видео(?:\s+в\s+{player})?", t):
-            return Call("player.view", {"mode": "video"}, intent="player.view")
+        if re.fullmatch(rf"{verb}\s+(?:альбом\s+)?(?:пилот\w*|pilot)(?:\s+альбом)?", t):  # the soundtrack's first album
+            return Call("player.album", {"query": "pilot"}, intent="player.album")
         # "включи первый волюм", "поставь волюм 2", "включи третий том", "включи альбом volume one"
         from ..media.library import volume_number
 

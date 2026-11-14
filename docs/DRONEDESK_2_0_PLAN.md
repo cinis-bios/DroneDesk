@@ -536,3 +536,26 @@ shuffle/repeat. Команда показа текущего плейлиста 
 | 11.11.2026 | 8 (начало) | Единая таблица стилей окон: фон прокрутки, поля, галочки, таблицы, состояния фокуса; отказ в редакторе команд выделен | 2289 тестов, код 0; семь окон просмотрены по отрисованным изображениям, не в запущенном приложении |
 | 11.11.2026 | 8 (продолжение) | Цвет персонажа в окнах, меню и пузыре; пустые состояния списков; карточка напоминания в палитре | 2292 теста; по отрисованным изображениям в двух акцентах, не в запущенном приложении |
 | 10.11.2026 | 3 | Именованные плейлисты, Qt-редактор, RU/EN и восстановление; изоляция источников, внешняя перемотка и capability-aware shuffle | 371 целевой тест, код 0; полный 2224 passed, pytest return 0, но завершение процесса с кодом 1; подробнее в PHASE_3_MEDIA_REPORT.md |
+
+### 3.2. The soundtrack inside the program, and a player that only shows what plays (2026-11-15)
+
+Asked by the user: their own folder of the series' soundtrack (Pilot, Volume 1, 2, 3; 81 songs, 124 MB) becomes part of
+the program, with the order and the titles they wrote; two scenes by voice; no video and no folder pickers in the player.
+
+- `nori/media/ost/ost.json` is the list (albums, titles, order). The files are `nori/media/ost/<album>/01.m4a ...` and
+  `cover.<ext>`, copied there by `scripts/import_ost.py <folder>` (matches a title to a file name whatever happened to
+  its punctuation; copies, never moves). `library.builtin_albums()` reads them, `library.soundtrack()` is all four as
+  one list. They come first in the library; the user's folders follow.
+- A song of the soundtrack keeps the list's title and album whatever its tag says (`Track.builtin`); the album's
+  picture is used when the file has none (`Track.cover`: the whole soundtrack has four).
+- Phrases: "включи пилот", "включи первый альбом" (= Volume 1, as "первый волюм") -> `player.album`, answer
+  "Включаю лучшие песни."; "поставь плейлист" / "включи саундтрек" -> `player.soundtrack`, answer "Как скажешь.",
+  Pilot -> Volume 1 -> Volume 2 -> Volume 3. "включи плейлист <name>" is a saved playlist, as before. English twins.
+- Player: the video mode, the video button, the video widget and the three "choose a folder" entries are gone; video
+  files are no longer scanned. The badge by the title says where it plays from: "Саундтрек", "Мои файлы", or the
+  external player's name. Folders are still chosen in the settings.
+- **Not in git:** the recordings and the covers (`.gitignore`: `/nori/media/ost/*/`). The repository's own rule
+  (THIRD_PARTY_NOTICES.md) is that nothing third-party is published without verified rights, and the user's wish to
+  have the music on GitHub contradicts it; the decision is the user's and was put to them, not taken for them.
+- Verified: tests (`tests/test_soundtrack.py`), six real files loaded in the real player with the sound muted, two
+  rendered pictures of the window. Not verified: by voice, by ear, in the running application.

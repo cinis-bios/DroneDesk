@@ -193,7 +193,7 @@ class MediaConfig:
     enabled: bool = True
     folders: list = field(default_factory=list)  # the user's music/video folders; [] = Music, Videos and <data>/Media
     include_video: bool = True
-    mode: str = "mini"  # "mini" | "expanded" | "video" | "collapsed" | "hidden"
+    mode: str = "mini"  # "mini" | "expanded" | "collapsed" | "hidden" (an old "video" opens as "mini")
     placement: str = "follow"  # "follow" (left of the avatar) | "manual" (where the user dragged it)
     x: int | None = None
     y: int | None = None

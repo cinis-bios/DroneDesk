@@ -572,7 +572,7 @@ class SettingsDialog(QDialog):
         self._bind(lambda v: self.media_enabled.setChecked(v.media.enabled))
         self._check(self.media_enabled)
         self.media_folders = QLineEdit()
-        self.media_folders.setPlaceholderText(T("Музыка, Видео и папка Media", "Music, Videos and the Media folder"))
+        self.media_folders.setPlaceholderText(T("Музыка и папка Media", "Music and the Media folder"))
         self._bind(lambda v: self.media_folders.setText("; ".join(v.media.folders)))
         browse = QPushButton(T("Добавить…", "Add…"))
         browse.setAutoDefault(False)
@@ -581,8 +581,8 @@ class SettingsDialog(QDialog):
         line.addWidget(self.media_folders, 1)
         line.addWidget(browse)
         self._row(T("Папки с музыкой", "Music folders"), line,
-                  T("Где искать ваши файлы. Пусто: папки «Музыка» и «Видео» Windows и папка Media самого DroneDesk. Несколько папок разделяются точкой с запятой.",
-                    "Where to look for your files. Empty: the Windows Music and Videos folders and DroneDesk's own Media folder. Several folders are separated by semicolons."))
+                  T("Где искать ваши файлы. Пусто: папка «Музыка» Windows и папка Media самого DroneDesk. Саундтрек Murder Drones уже в программе. Несколько папок разделяются точкой с запятой.",
+                    "Where to look for your files. Empty: the Windows Music folder and DroneDesk's own Media folder. The Murder Drones soundtrack is already in the program. Several folders are separated by semicolons."))
         self.media_source = QComboBox()
         for label, value in ((T("Авто (то, что играет)", "Auto (what plays)"), "auto"), (T("Мои файлы", "My files"), "local"),
                              (T("Яндекс Музыка", "Yandex Music"), "yandex"), ("Spotify", "spotify"), (T("Браузер", "Browser"), "browser")):

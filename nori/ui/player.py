@@ -1,8 +1,11 @@
 """The compact media player next to the drone.
 
 One QMediaPlayer for local files lives here for the whole run, so switching the window between its modes
-(mini / expanded / video / collapsed / hidden) never stops the music. External players (Yandex Music, Spotify,
+(mini / expanded / collapsed / hidden) never stops the music. External players (Yandex Music, Spotify,
 browsers) are shown and controlled through Windows media sessions (nori/media/sessions.py).
+
+It shows what plays now and where it plays from; it is not a video player and it does not choose folders (the
+folders are in the settings, the soundtrack comes with the program).
 
 Threading: everything here runs on the GUI thread. Voice tools call in through PlayerHub.call(), which hands the
 function to this thread and waits for its answer."""
@@ -20,8 +23,7 @@ from PySide6.QtCore import (QEasingCurve, QObject, QPoint, QPointF, QRect, QRect
                             QVariantAnimation, Signal, Slot)
 from PySide6.QtGui import QAction, QActionGroup, QColor, QFont, QImage, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtMultimedia import QAudioBufferOutput, QAudioFormat, QAudioOutput, QMediaMetaData, QMediaPlayer
-from PySide6.QtMultimediaWidgets import QVideoWidget
-from PySide6.QtWidgets import (QApplication, QFileDialog, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
+from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QMenu,
                                QDialog, QMessageBox, QSlider, QToolButton, QVBoxLayout, QWidget)
 
 from ..config import MediaConfig, data_dir
@@ -34,7 +36,7 @@ from ..media.theme import accent_for
 
 log = logging.getLogger("nori.player")
 
-MODES = ("mini", "expanded", "video", "collapsed", "hidden")
+MODES = ("mini", "expanded", "collapsed", "hidden")
 WIDTH = 440
 ICON_FONT = "Segoe Fluent Icons"
 G = {  # Segoe Fluent Icons / MDL2 code points
@@ -223,7 +225,7 @@ class MediaPlayer(QWidget):
         self.last_external = ""
         self.last_used = "local"  # "local" or an external app id: what "продолжи" resumes
         self.external: sessions.SessionInfo | None = None
-        self.prev_mode = config.mode if config.mode not in ("collapsed", "hidden") else "mini"
+        self.prev_mode = config.mode if config.mode in ("mini", "expanded") else "mini"
         self.mode = "mini"
         self._duck = 1.0
         self._external_ducked = False
@@ -231,7 +233,7 @@ class MediaPlayer(QWidget):
         self._dragged = False
         self._last_hover = time.time()
         self._resume_pos = 0
-        self._auto_video = False
+        self.ost: library.Album | None = None  # the whole soundtrack as one list, when it is installed
         self._external_thumb_key = ""
         self._shuffle_busy = False
         self.beat = BeatDetector()
@@ -260,9 +262,6 @@ class MediaPlayer(QWidget):
             log.info("no audio buffer output: %s", error)
 
         self._build()
-        self.video = QVideoWidget(self.video_box)
-        self.video_box.layout().addWidget(self.video)
-        self.player.setVideoOutput(self.video)
         self.set_volume(config.volume)
 
         self.poller = _SessionPoller()
@@ -302,13 +301,6 @@ class MediaPlayer(QWidget):
         self.pill_up.clicked.connect(lambda: self.set_mode(self.prev_mode))
         self.pill_play.clicked.connect(self.toggle)
         root.addWidget(self.pill)
-
-        # video area
-        self.video_box = QWidget()
-        vl = QVBoxLayout(self.video_box)
-        vl.setContentsMargins(0, 0, 0, 0)
-        self.video_box.setFixedHeight(int((WIDTH - 28) * 9 / 16))
-        root.addWidget(self.video_box)
 
         # main row
         self.main = QWidget()
@@ -354,12 +346,11 @@ class MediaPlayer(QWidget):
         self.b_next = IconButton(G["next"], "Следующий")
         self.b_repeat = IconButton(G["repeat"], "Повтор: выкл / всё / один")
         self.b_list = IconButton(G["list"], "Плейлист")
-        self.b_video = IconButton(G["video"], "Видео")
         self.b_collapse = IconButton(G["down"], "Свернуть в кнопку")
         for w in (self.b_shuffle, self.b_prev, self.b_play, self.b_next, self.b_repeat):
             buttons.addWidget(w)
         buttons.addStretch(1)
-        for w in (self.b_list, self.b_video, self.b_collapse):
+        for w in (self.b_list, self.b_collapse):
             buttons.addWidget(w)
         self.b_shuffle.clicked.connect(self._toggle_shuffle)
         self.b_prev.clicked.connect(self.previous)
@@ -367,7 +358,6 @@ class MediaPlayer(QWidget):
         self.b_next.clicked.connect(self.next)
         self.b_repeat.clicked.connect(self.cycle_repeat)
         self.b_list.clicked.connect(lambda: self.set_mode("mini" if self.mode == "expanded" else "expanded"))
-        self.b_video.clicked.connect(lambda: self.set_mode("mini" if self.mode == "video" else "video"))
         self.b_collapse.clicked.connect(lambda: self.set_mode("collapsed"))
         col.addLayout(buttons)
         ml.addLayout(col, 1)
@@ -379,7 +369,7 @@ class MediaPlayer(QWidget):
         el.setContentsMargins(0, 0, 0, 0)
         el.setSpacing(6)
         head = QHBoxLayout()
-        self.b_folder = IconButton(G["folder"], T("Альбомы, плейлисты и папки", "Albums, playlists and folders"), 26)
+        self.b_folder = IconButton(G["folder"], T("Альбомы и плейлисты", "Albums and playlists"), 26)
         self.b_folder.clicked.connect(self._album_menu)
         self.album_label = QLabel("")
         self.album_label.setObjectName("sub")
@@ -462,7 +452,7 @@ class MediaPlayer(QWidget):
     def set_mode(self, mode: str, remember: bool = True) -> None:
         if mode not in MODES:
             return
-        if mode in ("mini", "expanded", "video"):
+        if mode in ("mini", "expanded"):
             self.prev_mode = mode
         self.mode = mode
         if remember:
@@ -472,9 +462,7 @@ class MediaPlayer(QWidget):
         self.pill.setVisible(collapsed)
         self.main.setVisible(not collapsed)
         self.extra.setVisible(mode == "expanded")
-        self.video_box.setVisible(mode == "video")
         self.b_list.active = mode == "expanded"
-        self.b_video.active = mode == "video"
         layout = self.layout()
         layout.setContentsMargins(*((10, 6, 10, 6) if collapsed else (14, 12, 14, 12)))
         if mode == "hidden":
@@ -552,7 +540,6 @@ class MediaPlayer(QWidget):
             act.setChecked(self.cfg.source == key)
             group.addAction(act)
             act.triggered.connect(lambda _c=False, k=key: self.set_source(k))
-        menu.addAction("Выбрать папку с музыкой…", self._pick_folder)
         menu.addAction("Обновить медиатеку", self.rescan)
         self._fill_playlist_menu(menu.addMenu(T("Плейлисты", "Playlists")))
         menu.addSeparator()
@@ -585,12 +572,14 @@ class MediaPlayer(QWidget):
         self._fill_playlist_menu(menu.addMenu(T("Плейлисты", "Playlists")))
         menu.addSeparator()
         if not self.albums:
-            menu.addAction("Нет музыки в папках — выбрать папку…", self._pick_folder)
+            menu.addAction(T("Музыки пока нет", "No music yet")).setEnabled(False)
+        if self.ost is not None:
+            act = menu.addAction(f"{self.ost.name}  ({len(self.ost.tracks)})")
+            act.triggered.connect(lambda _c=False: self.play_album(self.ost))
+            menu.addSeparator()
         for album in self.albums[:60]:
             act = menu.addAction(f"{album.label}  ({len(album.tracks)})")
             act.triggered.connect(lambda _c=False, a=album: self.play_album(a))
-        menu.addSeparator()
-        menu.addAction("Добавить папку…", self._pick_folder)
         menu.popup(self.b_folder.mapToGlobal(QPoint(0, self.b_folder.height())))
 
     def _fill_playlist_menu(self, menu: QMenu) -> None:
@@ -717,30 +706,25 @@ class MediaPlayer(QWidget):
 
         self._playlist_job(lambda: item.resolve(albums), ready)
 
-    def _pick_folder(self) -> None:
-        folder = QFileDialog.getExistingDirectory(self, "Папка с музыкой", str(Path.home() / "Music"))
-        if folder and folder not in self.cfg.folders:
-            self.cfg.folders.append(folder)
-            self.save_settings()
-            self.rescan()
-
     # ============================================================== library
 
     def folders(self) -> list[str]:
         return list(self.cfg.folders) or library.default_folders()
 
     def rescan(self, initial: bool = False) -> None:
-        folders, video = self.folders(), self.cfg.include_video
+        folders = self.folders()
         self.library_ready.clear()
 
         def work() -> None:
-            found = library.scan(folders, include_video=video)
+            # the soundtrack that comes with the program first, then the user's folders; music only
+            found = library.builtin_albums() + library.scan(folders, include_video=False)
             hub_call(lambda: self._library_ready(found, initial))
 
         threading.Thread(target=work, name="nori-media-scan", daemon=True).start()
 
     def _library_ready(self, albums: list[library.Album], initial: bool) -> None:
         self.albums = albums
+        self.ost = library.soundtrack(albums)
         self.library_ready.set()
         log.info("media library: %d albums, %d tracks", len(albums), sum(len(a.tracks) for a in albums))
         if self.on_library is not None:
@@ -764,7 +748,7 @@ class MediaPlayer(QWidget):
         self.queue.load(len(album.tracks), start)
         self.playlist.clear()
         for i, t in enumerate(album.tracks):
-            item = QListWidgetItem(f"{i + 1:02d}   {t.title}" + ("   ▶ видео" if t.video else ""))
+            item = QListWidgetItem(f"{i + 1:02d}   {t.title}")
             item.setData(Qt.UserRole, i)
             self.playlist.addItem(item)
         self.album_label.setText(album.label)
@@ -776,14 +760,9 @@ class MediaPlayer(QWidget):
         self.track = self.album.tracks[index]
         self.playlist.setCurrentRow(index)
         self._resume_pos = position_ms
-        self.cover.set_image(QImage(self.album.cover) if self.album.cover else None)
+        cover = self.track.cover or self.album.cover  # the song's own album first: the whole soundtrack has four
+        self.cover.set_image(QImage(cover) if cover else None)
         self.player.setSource(QUrl.fromLocalFile(self.track.path))
-        if self.track.video and self.mode in ("mini", "expanded"):
-            self._auto_video = True
-            self.set_mode("video", remember=False)
-        elif not self.track.video and self._auto_video and self.mode == "video":
-            self._auto_video = False
-            self.set_mode("mini", remember=False)
         if play:
             self.last_used = "local"
             self.player.play()
@@ -832,11 +811,12 @@ class MediaPlayer(QWidget):
         artist = md.stringValue(QMediaMetaData.ContributingArtist) or md.stringValue(QMediaMetaData.AlbumArtist)
         album = md.stringValue(QMediaMetaData.AlbumTitle)
         if self.track is not None:
-            if title:
+            fixed = self.track.builtin  # the soundtrack's titles and albums are the program's list, whatever the tag says
+            if title and not fixed:
                 self.track.title = title
             if artist:
                 self.track.artist = artist
-            if album:
+            if album and not fixed:
                 self.track.album = album
         image = md.value(QMediaMetaData.CoverArtImage) or md.value(QMediaMetaData.ThumbnailImage)
         if isinstance(image, QImage) and not image.isNull():
@@ -1110,11 +1090,12 @@ class MediaPlayer(QWidget):
             playing = self.local_playing()
             self.title.setText(_elide(self.title, t.title if t else "Нет музыки"))
             if t is None:
-                sub = "Выберите папку: … → Выбрать папку"
+                sub = T("Папки с музыкой задаются в настройках", "Music folders are set in the settings")
             else:
                 sub = " · ".join(x for x in (t.artist, t.album or (self.album.name if self.album else "")) if x)
             self.sub.setText(_elide(self.sub, sub))
-            self.badge.setText("")
+            # where it plays from, as for the other sources: the program's own soundtrack or the user's folder
+            self.badge.setText("" if t is None else T("Саундтрек", "Soundtrack") if t.builtin else T("Мои файлы", "My files"))
             self.b_shuffle.setEnabled(True)
             self.b_repeat.setEnabled(True)
             self.b_shuffle.active = self.queue.shuffle
@@ -1148,7 +1129,6 @@ class MediaPlayer(QWidget):
         self.b_play.set_glyph(glyph)
         self.pill_play.set_glyph(glyph)
         self.pill_title.setText(_elide(self.pill_title, self.title.text()))
-        self.b_video.setEnabled(local)
 
     # ============================================================ persistence
 
@@ -1178,6 +1158,8 @@ class MediaPlayer(QWidget):
         if not isinstance(folder, str):
             folder = ""
         album = next((a for a in self.albums if os.path.normcase(a.folder) == os.path.normcase(folder)), None)
+        if folder == library.SOUNDTRACK:
+            album = self.ost
         if isinstance(folder, str) and folder.startswith("playlist:"):
             saved = self.playlists.get(folder.removeprefix("playlist:"))
             if saved:

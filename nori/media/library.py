@@ -1,10 +1,16 @@
-"""The user's local music and video: folders they chose, read as they are. Nothing is downloaded or renamed.
+"""The music the player knows: the soundtrack that comes inside the program, then the user's own folders.
 
 A folder that holds media files is an album (``Media/AJ DiSpirito/Volume 1`` -> album "Volume 1" by "AJ DiSpirito").
-Titles start from the file name; the real tags and the cover come from the file when it is played (QtMultimedia)."""
+Titles start from the file name; the real tags and the cover come from the file when it is played (QtMultimedia).
+Nothing is downloaded or renamed.
+
+The soundtrack (``nori/media/ost``) is different: ``ost.json`` names its albums and its songs in the order they are
+played, the files are ``<album>/01.m4a, 02.m4a, ...`` and ``cover.<ext>`` is the album's picture when a file has
+none of its own. scripts/import_ost.py puts a copy there."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -24,6 +30,10 @@ class Track:
     artist: str = ""
     number: int = 0
     video: bool = False
+    cover: str = ""  # the picture of the album this song is from (the soundtrack played as one list has four)
+    builtin: bool = False  # a song of the soundtrack that comes with the program: its title is the list's, not the tag's
+    cover: str = ""  # the picture of the album this song is from (the soundtrack played as one list has four)
+    builtin: bool = False  # a song of the soundtrack that comes with the program: its title is the list's, not the tag's
 
     @property
     def key(self) -> str:
@@ -97,6 +107,86 @@ def scan(folders: list[str], include_video: bool = True, limit: int = 20000) -> 
     return albums
 
 
+OST_DIR = Path(__file__).parent / "ost"
+SOUNDTRACK = "builtin:ost"  # the "folder" of the whole soundtrack played as one list
+SOUNDTRACK_NAME = "Murder Drones OST"
+
+
+def builtin_albums(root: Path | str | None = None) -> list[Album]:
+    """The albums of the soundtrack inside the program, in the order of ost.json, each song with the title given there.
+    A song whose file is absent is left out; an album with no files at all is not an album. No list, no albums."""
+    root = Path(root) if root is not None else OST_DIR
+    try:
+        entries = json.loads((root / "ost.json").read_text(encoding="utf-8"))["albums"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    albums: list[Album] = []
+    for entry in entries if isinstance(entries, list) else []:
+        try:
+            name, folder, titles = str(entry["name"]), root / str(entry["folder"]), list(entry["tracks"])
+            inside = sorted(folder.iterdir()) if folder.is_dir() else []
+        except (KeyError, TypeError, OSError):
+            continue
+        files = {f.stem: f for f in inside if f.suffix.lower() in AUDIO}
+        cover = next((str(f) for f in inside if f.stem.lower() == "cover" and f.suffix.lower() in IMAGES), "")
+        album = Album(name, str(folder), cover=cover)
+        for number, title in enumerate(titles, 1):
+            found = files.get(f"{number:02d}")
+            if found is not None:
+                album.tracks.append(Track(str(found), str(title), name, "", number, cover=cover, builtin=True))
+        if album.tracks:
+            albums.append(album)
+    return albums
+
+
+def soundtrack(albums: list[Album]) -> Album | None:
+    """The whole soundtrack as one list, album after album in the library's order; None when it is not installed."""
+    tracks = [t for a in albums for t in a.tracks if t.builtin]
+    if not tracks:
+        return None
+    return Album(SOUNDTRACK_NAME, SOUNDTRACK, tracks=tracks, cover=tracks[0].cover)
+
+
+OST_DIR = Path(__file__).parent / "ost"
+SOUNDTRACK = "builtin:ost"  # the "folder" of the whole soundtrack played as one list
+SOUNDTRACK_NAME = "Murder Drones OST"
+
+
+def builtin_albums(root: Path | str | None = None) -> list[Album]:
+    """The albums of the soundtrack inside the program, in the order of ost.json, each song with the title given there.
+    A song whose file is absent is left out; an album with no files at all is not an album. No list, no albums."""
+    root = Path(root) if root is not None else OST_DIR
+    try:
+        entries = json.loads((root / "ost.json").read_text(encoding="utf-8"))["albums"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    albums: list[Album] = []
+    for entry in entries if isinstance(entries, list) else []:
+        try:
+            name, folder, titles = str(entry["name"]), root / str(entry["folder"]), list(entry["tracks"])
+            inside = sorted(folder.iterdir()) if folder.is_dir() else []
+        except (KeyError, TypeError, OSError):
+            continue
+        files = {f.stem: f for f in inside if f.suffix.lower() in AUDIO}
+        cover = next((str(f) for f in inside if f.stem.lower() == "cover" and f.suffix.lower() in IMAGES), "")
+        album = Album(name, str(folder), cover=cover)
+        for number, title in enumerate(titles, 1):
+            found = files.get(f"{number:02d}")
+            if found is not None:
+                album.tracks.append(Track(str(found), str(title), name, "", number, cover=cover, builtin=True))
+        if album.tracks:
+            albums.append(album)
+    return albums
+
+
+def soundtrack(albums: list[Album]) -> Album | None:
+    """The whole soundtrack as one list, album after album in the library's order; None when it is not installed."""
+    tracks = [t for a in albums for t in a.tracks if t.builtin]
+    if not tracks:
+        return None
+    return Album(SOUNDTRACK_NAME, SOUNDTRACK, tracks=tracks, cover=tracks[0].cover)
+
+
 ORDINALS = {
     "первый": 1, "первая": 1, "первое": 1, "первую": 1, "один": 1, "одну": 1, "first": 1, "one": 1,
     "второй": 2, "вторая": 2, "второе": 2, "вторую": 2, "два": 2, "две": 2, "second": 2, "two": 2,
@@ -143,6 +233,7 @@ def _album_volume(album: Album) -> int | None:
 
 def find_album(albums: list[Album], spoken: str) -> Album | None:
     """The album the user means: by volume number first, then by the words of its name or artist."""
+    spoken = re.sub(r"\bпилот\w*", "pilot", spoken.lower())  # the one album name people say in Russian
     n = volume_number(spoken)
     if n is not None:
         matches = [a for a in albums if _album_volume(a) == n]
@@ -181,8 +272,7 @@ def _words(text: str) -> set[str]:
 
 
 def default_folders() -> list[str]:
-    """Where to look when the user chose nothing: their Music and Videos folders, and <data>/Media."""
+    """Where to look when the user chose nothing: their Music folder and <data>/Media."""
     from ..config import data_dir
 
-    home = Path.home()
-    return [str(home / "Music"), str(home / "Videos"), str(data_dir() / "Media")]
+    return [str(Path.home() / "Music"), str(data_dir() / "Media")]

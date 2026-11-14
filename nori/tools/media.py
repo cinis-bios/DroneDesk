@@ -118,7 +118,7 @@ def play() -> Result:
     local = _local()
     if local is not None:
         ok = local.hub.call(local.window.play)
-        return Result.done("Продолжаю.") if ok else Result.fail("В плеере нет музыки. Выбери папку в меню плеера.")
+        return Result.done("Продолжаю.") if ok else Result.fail("В плеере нет музыки. Добавь папку с музыкой в настройках.")
 
     async def go():
         session = await _session()
@@ -259,11 +259,11 @@ def play_album(query: str = "") -> Result:
     if query and album is None:
         names = p.hub.call(lambda: [a.label for a in w.albums[:4]])
         if not names:
-            return Result.fail("В папках с музыкой ничего нет. Выбери папку в меню плеера.")
+            return Result.fail("Музыки нет. Добавь папку с музыкой в настройках.")
         return Result.fail(f"Не нашла «{query}». Есть: " + "; ".join(names) + ".")
     if album is None:
         if not p.hub.call(w.play_library):
-            return Result.fail("В папках с музыкой ничего нет. Выбери папку в меню плеера.")
+            return Result.fail("Музыки нет. Добавь папку с музыкой в настройках.")
         p.hub.call(w.show_player)
         return Result.done("Включаю твою музыку.")
 
@@ -272,7 +272,30 @@ def play_album(query: str = "") -> Result:
         w.show_player()
 
     p.hub.call(go)
+    if album.tracks and album.tracks[0].builtin:  # an album of the soundtrack that comes with the program
+        return Result.done("Включаю лучшие песни.", album.label, data={"album": album.name})
     return Result.done(f"Включаю {album.label}.")
+
+
+def play_soundtrack() -> Result:
+    """"Поставь плейлист": the whole soundtrack that comes with the program, album after album in its own order."""
+    p, err = _player()
+    if err:
+        return err
+    w = p.window
+    ready = getattr(w, "library_ready", None)
+    if ready is not None and not ready.wait(20):
+        return Result.fail("Ещё читаю папки с музыкой. Скажи ещё раз через минуту.")
+    album = p.hub.call(lambda: getattr(w, "ost", None))
+    if album is None or not album.tracks:
+        return Result.fail("Саундтрека в программе нет: его файлы не установлены.")
+
+    def go():
+        w.play_album(album)
+        w.show_player()
+
+    p.hub.call(go)
+    return Result.done("Как скажешь.", album.name, data={"tracks": len(album.tracks)})
 
 
 def list_albums() -> Result:
@@ -286,7 +309,7 @@ def list_albums() -> Result:
         return Result.fail("Ещё читаю папки с музыкой. Скажи ещё раз через минуту.")
     names = p.hub.call(lambda: [a.label for a in w.albums])
     if not names:
-        return Result.fail("В папках с музыкой ничего нет. Выбери папку в меню плеера.")
+        return Result.fail("Музыки нет. Добавь папку с музыкой в настройках.")
     shown = "; ".join(names[:5])
     more = f" И ещё {len(names) - 5}." if len(names) > 5 else ""
     return Result.done(f"Альбомов: {len(names)}. {shown}.{more}", detail="\n".join(names), data={"albums": names})
@@ -317,7 +340,7 @@ def play_track(query: str) -> Result:
 
 
 VIEW_LINES = {"hidden": "Скрыла плеер. Музыка играет дальше.", "collapsed": "Свернула плеер.", "expanded": "Вот плейлист.",
-              "video": "Показываю видео.", "mini": "Готово.", "show": "Вот плеер."}
+              "mini": "Готово.", "show": "Вот плеер."}
 
 
 def list_playlists() -> Result:
@@ -479,6 +502,8 @@ def register(registry: Registry) -> None:
     registry.register(Tool("player.album", "Включить свою музыку с компьютера: альбом, волюм или папку по названию",
                            play_album, {"query": Param(str, required=False, max_length=120,
                                                        description="«volume 1», название альбома; пусто = всё")}))
+    registry.register(Tool("player.soundtrack", "Включить весь встроенный саундтрек по порядку: Pilot, Volume 1, 2, 3",
+                           lambda: play_soundtrack(), returns="tracks"))
     registry.register(Tool("player.albums", "Сказать, какие альбомы есть в папках с музыкой", list_albums, returns="albums"))
     registry.register(Tool("player.playlists", "Назвать сохранённые локальные плейлисты", list_playlists, returns="playlists"))
     registry.register(Tool("player.playlist", "Включить сохранённый локальный плейлист по названию", play_playlist,
@@ -487,8 +512,8 @@ def register(registry: Registry) -> None:
                            save_playlist, {"name": Param(str, max_length=80)}, returns="playlist_id"))
     registry.register(Tool("player.track", "Включить свою песню с компьютера по названию", play_track,
                            {"query": Param(str, max_length=120, description="название песни")}))
-    registry.register(Tool("player.view", "Показать, скрыть, свернуть плеер; показать плейлист или видео", player_view,
-                           {"mode": Param(str, choices=("show", "hidden", "collapsed", "mini", "expanded", "video"))}))
+    registry.register(Tool("player.view", "Показать, скрыть, свернуть плеер; показать плейлист", player_view,
+                           {"mode": Param(str, choices=("show", "hidden", "collapsed", "mini", "expanded"))}))
     registry.register(Tool("player.source", "Что показывает и включает плеер: свои файлы, Яндекс Музыка, Spotify, браузер",
                            player_source, {"source": Param(str, choices=("local", "yandex", "spotify", "browser", "auto"))}))
     registry.register(Tool("player.shuffle", "Перемешать песни или играть по порядку", player_shuffle, {"on": Param(bool)}))

@@ -671,6 +671,9 @@ CATALOG: tuple[Entry, ...] = (
     _e(r"Не нашла поиск в Яндекс Музыке\.", "I couldn't find the search in Yandex Music."),
     _e(r"Поле поиска в Яндекс Музыке не появилось\.", "The Yandex Music search box didn't appear."),
     _e(r"Включаю Мою волну\.", "Playing My Wave."),
+    _e(r"Включаю лучшие песни\.", "Playing the best songs."), _e(r"Как скажешь\.", "As you say."),
+    _e(r"Саундтрека в программе нет: его файлы не установлены\.", "The soundtrack isn't in the program: its files aren't installed."),
+    _e(r"Музыки нет\. Добавь папку с музыкой в настройках\.", "There's no music. Add a music folder in the settings."),
     _e(r"Включаю (.+)\.", lambda m: f"Playing {m.group(1)}."),
     # ------------------------------------------------ Google mail
     _e(r"Таких писем не нашла\.", "I didn't find any such emails."),
