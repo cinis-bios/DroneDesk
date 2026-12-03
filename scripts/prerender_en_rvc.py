@@ -27,8 +27,22 @@ sys.path.insert(0, str(ROOT))
 from nori.config import APP_DIR, MODELS_DIR, VoiceConfig  # noqa: E402
 from nori.speech.rvc_client import OUT_RATE, RvcClient  # noqa: E402
 
-BASE = ROOT / "models" / "voices" / "uzi" / "lines_en"
+BASE = ROOT / "models" / "voices" / os.environ.get("NORI_CHAR", "uzi") / "lines_en"
 BATCH_MINUTES = 20
+
+
+def tail_cut(audio: np.ndarray, rate: int, keep: float = 0.30, thr: float = 0.04, fade_ms: int = 40) -> np.ndarray:
+    """End-of-phrase fix: RVC is given 0.4 s of silence after the take (it swallowed the last word otherwise), and the silence
+    it leaves is cut back to `keep` seconds after the last loud frame, with a short fade."""
+    frame = rate // 50
+    n = len(audio) // frame
+    loud = np.sqrt(np.mean(audio[: n * frame].reshape(n, frame) ** 2, axis=1))
+    idx = np.nonzero(loud >= thr * loud.max())[0]
+    end = min(len(audio), (idx[-1] + 1) * frame + int(keep * rate)) if len(idx) else len(audio)
+    audio = audio[:end].copy()
+    fade = int(fade_ms / 1000 * rate)
+    audio[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)
+    return audio
 
 
 def pending() -> list[str]:
@@ -36,7 +50,7 @@ def pending() -> list[str]:
 
 
 def convert(keys: list[str]) -> int:
-    client = RvcClient(VoiceConfig().rvc_python, str(MODELS_DIR / "rvc" / "en" / "uzi"), str(APP_DIR), 0, 2, None)
+    client = RvcClient(VoiceConfig().rvc_python, str(MODELS_DIR / "rvc" / "en" / os.environ.get("NORI_CHAR", "uzi")), str(APP_DIR), 0, 2, None)
     client.start()
     made = 0
     try:
@@ -48,7 +62,7 @@ def convert(keys: list[str]) -> int:
                     audio = np.frombuffer(w.readframes(w.getnframes()), np.int16).astype(np.float32) / 32768
             except (OSError, EOFError, wave.Error):
                 continue  # replaced while being read: the next batch takes it
-            out = client.convert(audio, rate)
+            out = tail_cut(np.asarray(client.convert(np.concatenate([audio, np.zeros(int(0.4 * rate), np.float32)]), rate), np.float32), OUT_RATE)
             part = BASE / f"{key}.part"
             with wave.open(str(part), "wb") as w:
                 w.setnchannels(1)

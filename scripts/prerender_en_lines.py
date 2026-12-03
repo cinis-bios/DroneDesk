@@ -18,7 +18,7 @@ def walk(x, out):
         for v in x: walk(v, out)
 stock = [i18n.localize(r) for r in REPLIES]  # the short replies of everyday commands: said most
 catalog = [e for _, e in CATALOG if isinstance(e, str)]  # every fixed English sentence; many are rare errors
-own = []; walk(lines_for("uzi", "en"), own)
+own = []; import os; CHAR = os.environ.get("NORI_CHAR", "uzi"); walk(lines_for(CHAR, "en"), own)
 texts = []
 for s in dict.fromkeys(stock + own + catalog):  # in the order they are worth having first: a night may not be enough
     if "{label}" in s:
@@ -30,6 +30,6 @@ for s in dict.fromkeys(stock + own + catalog):  # in the order they are worth ha
 texts = [re.sub(r"\s+", " ", t).strip() for t in dict.fromkeys(texts)]
 texts = list(dict.fromkeys(t for t in texts if re.search(r"[A-Za-z]", t)))
 key = lambda t: hashlib.sha1(f"{t}|en|1.00".encode("utf-8")).hexdigest()
-json.dump([{"key": key(t), "text": t} for t in texts], open("models/voices/uzi/lines_en/lines.json", "w", encoding="utf-8"),
+json.dump([{"key": key(t), "text": t} for t in texts], open(f"models/voices/{CHAR}/lines_en/lines.json", "w", encoding="utf-8"),
           ensure_ascii=False, indent=1)
 print(len(texts), "lines,", sum(map(len, texts)), "chars")

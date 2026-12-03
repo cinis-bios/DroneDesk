@@ -29,16 +29,20 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from prerender_en_check import strict, verdict, whisper, words  # noqa: E402
+from prerender_en_check import say, strict, verdict, whisper, words  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from uzi_tone_layout import BODRAYA, TONES, tone_of_filled  # noqa: E402
+import importlib  # noqa: E402
+
+CHAR = os.environ.get("NORI_CHAR", "uzi")  # which drone: her tone layout, her folders
+_layout = importlib.import_module(f"{CHAR}_tone_layout")
+BODRAYA, TONES, tone_of_filled = _layout.BODRAYA, _layout.TONES, _layout.tone_of_filled
 
 torch.set_num_threads(4)
 from chatterbox.mtl_tts import ChatterboxMultilingualTTS  # noqa: E402
 
-BASE = str(Path(__file__).resolve().parents[1] / "models" / "voices" / "uzi" / "lines_en") + "/"
-REFS = Path(__file__).resolve().parents[2] / "voice-data" / "uzi_en" / "refs"
+BASE = str(Path(__file__).resolve().parents[1] / "models" / "voices" / CHAR / "lines_en") + "/"
+REFS = Path(__file__).resolve().parents[2] / "voice-data" / f"{CHAR}_en" / "refs"
 TAKES = 3
 # lines Chatterbox cannot say: no audio at all ("When?", "What."), or "Hi!" that RVC turns into "Bye."; and one with a
 # Russian word filled in by mistake. The app says them live.
@@ -135,7 +139,7 @@ def take(text: str, seed: int, tone: str, retake: bool = False):
     # 25 speech tokens a second
     _cap["tokens"] = int(25 * (0.10 * len(text) + 0.8)) + 10 if retake else int(25 * (0.13 * len(text) + 1.2)) + 10
     try:
-        audio = model.generate(text, language_id="en", exaggeration=exaggeration, cfg_weight=cfg,
+        audio = model.generate(say(text), language_id="en", exaggeration=exaggeration, cfg_weight=cfg,
                                temperature=temperature - 0.2 if retake else temperature).squeeze(0).cpu().numpy()
     except Exception as error:  # noqa: BLE001 - an empty token stream: a failed take
         print("   take failed:", type(error).__name__, flush=True)
@@ -168,7 +172,14 @@ def save(key: str, text: str, audio: np.ndarray, heard: str, ok: bool, tries: in
     os.replace(tmp, BASE + f"raw/{key}.wav")
     manifest[key] = {"text": text, "seconds": round(len(audio) / model.sr, 2), "ok": ok, "tries": tries, "heard": heard, "tone": tone}
     json.dump(manifest, open(mpath + ".part", "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    os.replace(mpath + ".part", mpath)
+    for attempt in range(60):  # on Windows the replace fails while the RVC or check script has the manifest open for reading
+        try:
+            os.replace(mpath + ".part", mpath)
+            break
+        except PermissionError:
+            time.sleep(0.5)
+    else:
+        os.replace(mpath + ".part", mpath)
 
 
 if os.path.exists(BASE + "STAGE1_DONE"):

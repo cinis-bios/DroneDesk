@@ -24,15 +24,20 @@ import openvino_genai  # noqa: E402
 import soxr  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = ROOT / "models" / "voices" / "uzi" / "lines_en"
+BASE = ROOT / "models" / "voices" / os.environ.get("NORI_CHAR", "uzi") / "lines_en"
 WHISPER = ROOT / "models" / "whisper-ov"
 NUMBERS = {"0": "zero", "1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six", "7": "seven", "8": "eight",
            "9": "nine", "10": "ten", "15": "fifteen", "20": "twenty", "30": "thirty", "60": "sixty"}
 
 
+def say(text: str) -> str:
+    """What the voice is given: the drone's letter said as a name (N is left as it is: "En" is heard as the word "in"). Chatterbox reads a bare "J" as "G" ("Serial Designation G")."""
+    return re.sub(r"\bJ\b", "Jay", text)
+
+
 def words(text: str) -> list[str]:
     text = text.lower().replace("’", "'").replace("-", " ")
-    return [NUMBERS.get(w, w) for w in re.sub(r"[^\w' ]", " ", text).split()]
+    return [NUMBERS.get(w, {"j": "jay", "j's": "jay's"}.get(w, w)) for w in re.sub(r"[^\w' ]", " ", text).split()]  # "J" is read as "Jay"
 
 
 def verdict(written: str, heard: str) -> tuple[bool, float]:
