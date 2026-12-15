@@ -14,6 +14,7 @@ commands are Russian phrases. The documentation in `docs/` also exists in Russia
 ## Contents
 
 [Features](#features) ·
+[What's new in V2](#whats-new-in-v2) ·
 [Supported systems](#supported-systems) ·
 [Requirements](#requirements) ·
 [Installation](#installation) ·
@@ -48,6 +49,50 @@ commands are Russian phrases. The documentation in `docs/` also exists in Russia
   mode** (answers only in the bubble), a **hearing check** mode and a **readiness report** (`python -m dronedesk --check`).
 - **Privacy:** audio is never saved, and what is said is not written to the log (only in the hearing-check mode, which is off by
   default).
+
+## What's new in V2
+
+DroneDesk V2 has a new interface, built from scratch around one dark look with the active drone's colour. The screenshots are of
+the English interface; the character artwork is not part of this repository, so it is not shown.
+
+**Tray popup.** One click on the tray icon: listen, type a command, quiet mode, hide the player, wake up, switch the drone.
+
+![Tray popup](docs/images/v2-tray.png)
+
+**Settings for a newcomer.** Sections, plain explanations, a search box ("Find a setting...") and "Restore this page's defaults"
+on every page. Pages: General, Microphone and name, Voice, Manner, Conversation (AI), Look, Player, Schedule, Battery.
+
+![Settings, General](docs/images/v2-settings-0.png)
+
+![Settings, Conversation (AI)](docs/images/v2-settings-4.png)
+
+**Wake word tuning.** Say the drone's name three times and DroneDesk shows what it heard; audio is not saved.
+
+![Wake word tuning](docs/images/v2-calibration.png)
+
+**Your own things:** reminders and tasks, your own voice commands, memory, and the connections page (Google, Office, local model).
+
+![Reminders and tasks](docs/images/v2-reminders.png)
+
+![My commands](docs/images/v2-commands.png)
+
+![Memory](docs/images/v2-memory.png)
+
+![Connections](docs/images/v2-connections.png)
+
+**Command guide** with search, and a **bubble** for replies in the active drone's colour.
+
+![Command guide](docs/images/v2-help.png)
+
+![Reply bubble](docs/images/v2-bubble-reply.png)
+
+**Short intro** on first start, a quicker one on every later start.
+
+![Intro](docs/images/v2-intro.png)
+
+Also new: English mode next to Russian, hidden events, heads/arms/tails/ears that move and dancing to the beat, a personality
+setting, a media player with playlists and lyrics, per-drone and player sizes, and a hardware check at setup that uses an NVIDIA
+card for the voices and a bigger local model when there is one (not yet tried on a real card).
 
 ## Supported systems
 
