@@ -52,47 +52,40 @@ commands are Russian phrases. The documentation in `docs/` also exists in Russia
 
 ## What's new in V2
 
-DroneDesk V2 has a new interface, built from scratch around one dark look with the active drone's colour. The screenshots are of
-the English interface; the character artwork is not part of this repository, so it is not shown.
+DroneDesk V2 has a new interface, built from scratch around one dark look that takes the colour of the active drone. It is one
+window with a side bar instead of a pile of separate dialogs. The screenshots are of the English interface, taken from the
+program itself; the character artwork is not part of this repository, so the drone pictures show as empty.
 
 **Tray popup.** One click on the tray icon: listen, type a command, quiet mode, hide the player, wake up, switch the drone.
 
 ![Tray popup](docs/images/v2-tray.png)
 
-**Settings for a newcomer.** Sections, plain explanations, a search box ("Find a setting...") and "Restore this page's defaults"
-on every page. Pages: General, Microphone and name, Voice, Manner, Conversation (AI), Look, Player, Schedule, Battery.
+**Home: choose your drone.** Five drones, a preview of the voice, "Use" to switch.
 
-![Settings, General](docs/images/v2-settings-0.png)
+![Home](docs/images/v2-home.png)
 
-![Settings, Conversation (AI)](docs/images/v2-settings-4.png)
+**Voice setup.** Microphone and sensitivity with a live level, the wake word, the keyboard shortcut, "Tune to my voice".
 
-**Wake word tuning.** Say the drone's name three times and DroneDesk shows what it heard; audio is not saved.
+![Voice setup](docs/images/v2-voice-setup.png)
 
-![Wake word tuning](docs/images/v2-calibration.png)
+**Commands.** Everything she can do, in groups, with search (`Ctrl+K`); every phrase can be copied or run from the page.
 
-**Your own things:** reminders and tasks, your own voice commands, memory, and the connections page (Google, Office, local model).
+![Commands](docs/images/v2-commands.png)
 
-![Reminders and tasks](docs/images/v2-reminders.png)
-
-![My commands](docs/images/v2-commands.png)
-
-![Memory](docs/images/v2-memory.png)
+**Connections.** What is connected (reminders, files, documents, memory, internet, the local model) and the Google account.
 
 ![Connections](docs/images/v2-connections.png)
 
-**Command guide** with search, and a **bubble** for replies in the active drone's colour.
+**Local conversation** and **General** settings: plain explanations under every option, a search box ("Find a setting..."),
+"Restore defaults" on every page. The other pages are Appearance, Voice, Manner, Player, Schedule and Battery.
 
-![Command guide](docs/images/v2-help.png)
+![Local conversation](docs/images/v2-conversation.png)
 
-![Reply bubble](docs/images/v2-bubble-reply.png)
+![General](docs/images/v2-general.png)
 
-**Short intro** on first start, a quicker one on every later start.
-
-![Intro](docs/images/v2-intro.png)
-
-Also new: English mode next to Russian, hidden events, heads/arms/tails/ears that move and dancing to the beat, a personality
-setting, a media player with playlists and lyrics, per-drone and player sizes, and a hardware check at setup that uses an NVIDIA
-card for the voices and a bigger local model when there is one (not yet tried on a real card).
+Also new: a short intro, English mode next to Russian, hidden events, heads, arms, tails and ears that move, dancing to the beat,
+a personality setting, a media player with playlists and lyrics, sizes for each drone and for the player, and a hardware check at
+setup that uses an NVIDIA card for the voices and a bigger local model when there is one (not yet tried on a real card).
 
 ## Supported systems
 
