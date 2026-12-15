@@ -65,10 +65,6 @@ The pictures themselves are not in this repository: see [What is not included](#
 
 ![Home](docs/images/v2-home.png)
 
-**Appearance.** A small desktop where you drag the drone to any corner, animation level, sizes for each drone and the player.
-
-![Appearance](docs/images/v2-appearance.png)
-
 **Voice setup.** Microphone and sensitivity with a live level, the wake word, the keyboard shortcut, "Tune to my voice".
 
 ![Voice setup](docs/images/v2-voice-setup.png)
