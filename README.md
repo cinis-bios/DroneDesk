@@ -1,9 +1,5 @@
 # DroneDesk
 
-[![DroneDesk V2: the ad](docs/media/dronedesk_ad.png)](docs/media/dronedesk_ad.mp4)
-
-*Watch the ad (30 s): click the picture; GitHub plays the video on its own page.*
-
 **A local-first AI desktop companion for Windows.** A small animated character lives on your desktop, wakes up when you call it by
 name, understands spoken commands, answers in its own voice, and talks through a language model that runs on your own computer.
 Speech recognition, speech synthesis and the language model all run locally: there is no cloud service and no API key.
