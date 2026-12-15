@@ -54,7 +54,8 @@ commands are Russian phrases. The documentation in `docs/` also exists in Russia
 
 DroneDesk V2 has a new interface, built from scratch around one dark look that takes the colour of the active drone. It is one
 window with a side bar instead of a pile of separate dialogs. The screenshots are of the English interface, taken from the
-program itself; the character artwork is not part of this repository, so the drone pictures show as empty.
+program itself with the character pictures by [MegBanned](https://instagram.com/megbanned) loaded (credit shown in the program).
+The pictures themselves are not in this repository: see [What is not included](#what-is-not-included).
 
 **Tray popup.** One click on the tray icon: listen, type a command, quiet mode, hide the player, wake up, switch the drone.
 
@@ -63,6 +64,10 @@ program itself; the character artwork is not part of this repository, so the dro
 **Home: choose your drone.** Five drones, a preview of the voice, "Use" to switch.
 
 ![Home](docs/images/v2-home.png)
+
+**Appearance.** A small desktop where you drag the drone to any corner, animation level, sizes for each drone and the player.
+
+![Appearance](docs/images/v2-appearance.png)
 
 **Voice setup.** Microphone and sensitivity with a live level, the wake word, the keyboard shortcut, "Tune to my voice".
 
@@ -77,15 +82,15 @@ program itself; the character artwork is not part of this repository, so the dro
 ![Connections](docs/images/v2-connections.png)
 
 **Local conversation** and **General** settings: plain explanations under every option, a search box ("Find a setting..."),
-"Restore defaults" on every page. The other pages are Appearance, Voice, Manner, Player, Schedule and Battery.
+"Restore defaults" on every page. The other pages are Voice, Manner, Player, Schedule and Battery.
 
 ![Local conversation](docs/images/v2-conversation.png)
 
 ![General](docs/images/v2-general.png)
 
 Also new: a short intro, English mode next to Russian, hidden events, heads, arms, tails and ears that move, dancing to the beat,
-a personality setting, a media player with playlists and lyrics, sizes for each drone and for the player, and a hardware check at
-setup that uses an NVIDIA card for the voices and a bigger local model when there is one (not yet tried on a real card).
+a personality setting, a media player with playlists and lyrics, and a hardware check at setup that uses an NVIDIA card for the
+voices and a bigger local model when there is one (not yet tried on a real card).
 
 ## Supported systems
 
