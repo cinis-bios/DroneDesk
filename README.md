@@ -1,5 +1,9 @@
 # DroneDesk
 
+[![DroneDesk V2: the ad](docs/media/dronedesk_ad.png)](docs/media/dronedesk_ad.mp4)
+
+*Watch the ad (30 s): click the picture; GitHub plays the video on its own page.*
+
 **A local-first AI desktop companion for Windows.** A small animated character lives on your desktop, wakes up when you call it by
 name, understands spoken commands, answers in its own voice, and talks through a language model that runs on your own computer.
 Speech recognition, speech synthesis and the language model all run locally: there is no cloud service and no API key.
@@ -8,8 +12,10 @@ Speech recognition, speech synthesis and the language model all run locally: the
 > by, or endorsed by GLITCH Productions.** The characters belong to their owners. The character artwork and the fan-made voice
 > models are **not** part of this repository (see [What is not included](#what-is-not-included)).
 
-The interface language of the assistant is **Russian**: it listens to Russian speech, answers in Russian, and all of its voice
-commands are Russian phrases. The documentation in `docs/` also exists in Russian: [docs/README.ru.md](docs/README.ru.md).
+**English is the default.** A fresh install starts in English: the interface, the voice commands, the drones' lines and their
+English voices are all ready to use. **Russian is fully supported too**, with its own commands, lines and voices; switch with
+*Settings, General, Language* (it applies right after saving). The documentation in `docs/` also exists in
+Russian: [docs/README.ru.md](docs/README.ru.md).
 
 ## Contents
 
@@ -84,7 +90,7 @@ The pictures themselves are not in this repository: see [What is not included](#
 
 ![General](docs/images/v2-general.png)
 
-Also new: a short intro, English mode next to Russian, hidden events, heads, arms, tails and ears that move, dancing to the beat,
+Also new: a short intro, English as the default language next to Russian, hidden events, heads, arms, tails and ears that move, dancing to the beat,
 a personality setting, a media player with playlists and lyrics, and a hardware check at setup that uses an NVIDIA card for the
 voices and a bigger local model when there is one (not yet tried on a real card).
 
@@ -178,7 +184,21 @@ character (Nori) is defined but cannot be selected until her artwork exists.
 
 ## Voice commands
 
-The phrases are Russian. A short sample (the full list is in the tray menu, *Что она умеет…*):
+Every phrase works in English and in Russian; the language is the one chosen in Settings. A short sample in each (the full list is in the tray menu, *What she can do…*):
+
+English:
+
+| Area | Examples |
+|---|---|
+| Apps and web | "open youtube", "open the downloads folder", "open telegram" |
+| Media | "pause the music", "next track", "play imagine dragons" |
+| Time | "set a timer for 5 minutes", "remind me in an hour to call mom", "set an alarm for 7:30 am" |
+| Schedule | "add a meeting tomorrow at 3 pm with Pete" |
+| Notes and documents | "take a note buy milk", "add a task write the report", "create a document called report" |
+| Computer | "take a screenshot", "set the volume to 50", "lock the computer" |
+| The assistant | "switch to V", "switch character" |
+
+Russian:
 
 | Area | Examples |
 |---|---|
@@ -246,8 +266,8 @@ DroneDesk/
 ## Known limitations
 
 - **Windows only**, and tested on a single machine.
-- **Russian only.** Commands, answers and recognition are Russian; English words inside a Russian phrase are handled, but there is
-  no English interface.
+- **Two languages only,** English and Russian. English is the default; the voices for each were prepared separately, and the Russian
+  set is the older one.
 - **Short names are the weak spot of recognition.** The names of V, N and Cyn are often written wrongly; the name calibration and
   the click or hotkey are the reliable ways to call them.
 - **The XTTS-v2 voice is slow on a processor**: about twice slower than real time, so a new sentence starts after 2 to 5 seconds

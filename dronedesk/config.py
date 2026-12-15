@@ -269,6 +269,7 @@ class Settings:
         path = cls.path()
         if not path.exists():
             settings = cls()
+            settings.ui.language = "en"  # a new install starts in English; "ru" is one choice away (Settings, General)
             settings._migrate_from_nori1()
             settings._pick_recogniser()
             settings.save()
