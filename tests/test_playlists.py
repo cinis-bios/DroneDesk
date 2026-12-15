@@ -11,13 +11,13 @@ import pytest
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QMenu, QWidget
 
-from nori import i18n
-from nori.commands.engine import Call, Engine
-from nori.media.library import Album, Track
-from nori.media.playlists import PlaylistError, PlaylistStore, error_message
-from nori.media.queue import PlayQueue
-from nori.tools import media
-from nori.tools.base import Registry
+from dronedesk import i18n
+from dronedesk.commands.engine import Call, Engine
+from dronedesk.media.library import Album, Track
+from dronedesk.media.playlists import PlaylistError, PlaylistStore, error_message
+from dronedesk.media.queue import PlayQueue
+from dronedesk.tools import media
+from dronedesk.tools.base import Registry
 from test_commands import FakeResolver
 
 
@@ -187,7 +187,7 @@ def test_all_new_tool_errors_and_russian_names_have_english_answers():
 
 
 def test_editor_reorders_removes_and_retains_unavailable_references(songs, tmp_path):
-    from nori.ui.playlist_editor import PlaylistEditor
+    from dronedesk.ui.playlist_editor import PlaylistEditor
 
     paths = [t.path for a in songs for t in a.tracks]
     missing = str(tmp_path / "missing.wav")
@@ -208,8 +208,8 @@ def test_editor_reorders_removes_and_retains_unavailable_references(songs, tmp_p
 
 
 def test_actual_player_plays_and_restores_playlist_without_starting_audio(tmp_path, songs, monkeypatch):
-    from nori.config import MediaConfig
-    from nori.ui import player as ui
+    from dronedesk.config import MediaConfig
+    from dronedesk.ui import player as ui
 
     monkeypatch.setattr(ui, "data_dir", lambda: tmp_path)
     monkeypatch.setattr(ui.MediaPlayer, "rescan", lambda self, initial=False: self.library_ready.set())
@@ -255,8 +255,8 @@ def test_concurrent_saves_keep_both_ui_and_voice_changes(tmp_path):
 
 
 def test_playlist_disk_work_is_bounded_and_returns_to_qt_thread(tmp_path, monkeypatch):
-    from nori.config import MediaConfig
-    from nori.ui import player as ui
+    from dronedesk.config import MediaConfig
+    from dronedesk.ui import player as ui
 
     monkeypatch.setattr(ui, "data_dir", lambda: tmp_path)
     monkeypatch.setattr(ui.MediaPlayer, "rescan", lambda self, initial=False: self.library_ready.set())

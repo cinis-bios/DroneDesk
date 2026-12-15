@@ -6,11 +6,11 @@ import threading
 
 import pytest
 
-from nori.ai import AI_TOOLS, MAX_HISTORY, PROMPT_HISTORY, SYSTEM_PROMPT, LocalAI, Proposal, build_context, is_leak
-from nori.config import AiConfig
-from nori.knowledge import Knowledge
-from nori.schedule import Schedule
-from nori.timers import TimerBook
+from dronedesk.ai import AI_TOOLS, MAX_HISTORY, PROMPT_HISTORY, SYSTEM_PROMPT, LocalAI, Proposal, build_context, is_leak
+from dronedesk.config import AiConfig
+from dronedesk.knowledge import Knowledge
+from dronedesk.schedule import Schedule
+from dronedesk.timers import TimerBook
 
 from test_assistant import Clock
 
@@ -38,11 +38,11 @@ def sent(monkeypatch):
     """What the model is sent; it answers with whatever `sent.answer` holds."""
     box = type("Box", (), {"bodies": [], "answer": ["Хорошо."]})()
 
-    def urlopen(request, timeout=None):
+    def urlopen(request, timeout=None, cancel=None):
         box.bodies.append(json.loads(request.data))
         return Response(box.answer)
 
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("dronedesk.ai._open", urlopen)
     return box
 
 
@@ -131,6 +131,8 @@ def test_new_actions_can_be_proposed(sent):
     sent.answer = ['{"tool": "timer.set", "params": {"seconds": 1200, "kind": "reminder", "label": "духовка"}}']
     answer, said = ask(ai, "напомни через двадцать минут про духовку")
     assert isinstance(answer, Proposal) and answer.tool == "timer.set" and said == []
+    assert ai.history == []  # only proposed so far: it may still be refused or fail
+    ai.acted()
     assert ai.history[-1]["content"].startswith('{"tool": "timer.set"')  # the call itself: told "Сделано." it stops acting
 
 
@@ -153,10 +155,10 @@ def test_the_word_instruction_in_an_answer_is_not_a_leak_but_the_prompt_is():
 
 def test_an_invented_argument_is_dropped_not_fatal(tmp_path):
     """The model added "play" to a search (seen with the real model): the action still runs, without it."""
-    from nori.assistant import Assistant
-    from nori.commands.engine import Engine
-    from nori.config import Settings
-    from nori.tools.base import Param, Registry, Result, Tool
+    from dronedesk.assistant import Assistant
+    from dronedesk.commands.engine import Engine
+    from dronedesk.config import Settings
+    from dronedesk.tools.base import Param, Registry, Result, Tool
 
     from test_assistant import FakeListener, FakeSpeaker, FakeUi, Resolver
 

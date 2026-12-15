@@ -7,12 +7,12 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from nori.assistant import Assistant  # noqa: E402
-from nori.commands.engine import Call, Engine, NoMatch, Reply  # noqa: E402
-from nori.commands.normalize import normalize  # noqa: E402
-from nori.commands.repair import repair  # noqa: E402
-from nori.config import Settings  # noqa: E402
-from nori.tools.base import Param, Registry, Result, Tool  # noqa: E402
+from dronedesk.assistant import Assistant  # noqa: E402
+from dronedesk.commands.engine import Call, Engine, NoMatch, Reply  # noqa: E402
+from dronedesk.commands.normalize import normalize  # noqa: E402
+from dronedesk.commands.repair import repair  # noqa: E402
+from dronedesk.config import Settings  # noqa: E402
+from dronedesk.tools.base import Param, Registry, Result, Tool  # noqa: E402
 
 from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver  # noqa: E402
 

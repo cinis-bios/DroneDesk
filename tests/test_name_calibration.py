@@ -6,10 +6,10 @@ The spellings below are the ones a synthetic voice really produced through Qwen3
 
 import pytest
 
-from nori.assistant import State
-from nori.calibration import MAX_LEARNED, NameCalibration
-from nori.characters import BY_ID
-from nori.config import Settings
+from dronedesk.assistant import State
+from dronedesk.calibration import MAX_LEARNED, NameCalibration
+from dronedesk.characters import BY_ID
+from dronedesk.config import Settings
 
 from test_assistant import world  # noqa: F401  (fixture)
 
@@ -313,7 +313,7 @@ def test_forgetting_removes_what_was_learned(world):
 
 
 def test_what_was_learned_survives_a_restart(tmp_path, monkeypatch):
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     settings = Settings()
     settings.wake.learned = {"v": ["для"], "n": ["от кого"]}
     settings.power.below_percent = 30

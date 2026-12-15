@@ -39,7 +39,7 @@ GROUP_TONE = {g: tone for tone, names in GROUP_TONE.items() for g in names.split
 
 def tone_of_text() -> dict[str, str]:
     """text (with {label}/{where} as in the library) -> tone, for all her own lines."""
-    from nori.voicelines import lines_for
+    from dronedesk.voicelines import lines_for
     return {t: GROUP_TONE[g] for g, texts in lines_for("uzi", "en").items() for t in texts}
 
 
@@ -65,7 +65,7 @@ def tone_of_filled() -> dict[str, str]:
 
 
 def check() -> dict[str, int]:
-    from nori.voicelines import lines_for
+    from dronedesk.voicelines import lines_for
     groups = set(lines_for("uzi", "en"))
     missing, unknown = groups - set(GROUP_TONE), set(GROUP_TONE) - groups
     assert not missing, f"no tone for: {sorted(missing)}"

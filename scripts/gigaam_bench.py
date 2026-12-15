@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 import onnx_asr  # noqa: E402
 from piper import PiperVoice  # noqa: E402
 
-from nori.config import Settings  # noqa: E402
+from dronedesk.config import Settings  # noqa: E402
 
 CASES = [("включи", "imagine dragons", "включи imagine dragons"), ("включи", "believer", "включи believer"),
          ("найди на ютубе", "iPhone review", "найди на ютубе iphone review"), ("открой", "discord", "открой discord"),
@@ -52,7 +52,7 @@ PURE = [("открой ютуб", "ru"), ("поставь на паузу", "ru"
 def clips():
     settings = Settings.load()
     ru = PiperVoice.load(settings.voice.model_path)
-    en = PiperVoice.load(str(ROOT.parent / "nori" / "resources" / "piper" / "en_US-amy-low.onnx"))
+    en = PiperVoice.load(str(ROOT.parent / "_archive" / "nori" / "resources" / "piper" / "en_US-amy-low.onnx"))
     out = []
     for ru_part, en_part, expected in CASES:
         a = np.concatenate([speech(ru, ru_part), np.zeros(1600), speech(en, en_part)])

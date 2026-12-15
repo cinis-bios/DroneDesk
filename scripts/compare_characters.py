@@ -80,15 +80,15 @@ class OfflineAI:
 
 
 def build(drone: str, use_llm: bool, model: str = ""):
-    from nori.assistant import Assistant
-    from nori.characters import BY_ID
-    from nori.commands.engine import Engine
-    from nori.config import Settings
-    from nori.tools.base import Param, Registry, Result, Tool
+    from dronedesk.assistant import Assistant
+    from dronedesk.characters import BY_ID
+    from dronedesk.commands.engine import Engine
+    from dronedesk.config import Settings
+    from dronedesk.tools.base import Param, Registry, Result, Tool
 
     class Resolver:
         def resolve(self, name):
-            from nori.catalog import Target
+            from dronedesk.catalog import Target
 
             return Target("url", "https://www.youtube.com", "YouTube") if "ютуб" in name or "youtube" in name else None
 
@@ -111,7 +111,7 @@ def build(drone: str, use_llm: bool, model: str = ""):
     settings = Settings()
     ai = None
     if use_llm:
-        from nori.ai import LocalAI
+        from dronedesk.ai import LocalAI
 
         if model:
             settings.ai.model = model
@@ -128,7 +128,7 @@ def build(drone: str, use_llm: bool, model: str = ""):
 
 
 def answers(drone: str, use_llm: bool, model: str = "", only: tuple[str, ...] = REQUESTS) -> list[str]:
-    from nori.commands.normalize import normalize
+    from dronedesk.commands.normalize import normalize
 
     assistant, speaker, clock = build(drone, use_llm, model)
     out = []

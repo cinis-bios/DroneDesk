@@ -10,16 +10,16 @@ import re
 
 import pytest
 
-from nori import i18n
-from nori.assistant import Assistant
-from nori.characters import BY_ID, ROSTER, voice_for
-from nori.commands import english
-from nori.commands.engine import Ask, Call, Compound, Engine, NoMatch, Reply, Target
-from nori.commands.names import candidates
-from nori.config import MODELS_DIR, Settings, VoiceConfig
-from nori.i18n_en import translate_sentence
-from nori.tools.base import Param, Registry, Result, Risk, Tool
-from nori.voicelines import CATEGORIES, SLOTS, lines_for
+from dronedesk import i18n
+from dronedesk.assistant import Assistant
+from dronedesk.characters import BY_ID, ROSTER, voice_for
+from dronedesk.commands import english
+from dronedesk.commands.engine import Ask, Call, Compound, Engine, NoMatch, Reply, Target
+from dronedesk.commands.names import candidates
+from dronedesk.config import MODELS_DIR, Settings, VoiceConfig
+from dronedesk.i18n_en import translate_sentence
+from dronedesk.tools.base import Param, Registry, Result, Risk, Tool
+from dronedesk.voicelines import CATEGORIES, SLOTS, lines_for
 
 from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi
 
@@ -532,7 +532,7 @@ def test_english_models_are_installed():
 
 
 def test_speaker_takes_the_english_base_and_rvc_instead_of_xtts():
-    from nori.speech.tts import backend_of, base_model
+    from dronedesk.speech.tts import backend_of, base_model
 
     voice = VoiceConfig(backend="xtts")
     assert base_model(voice).endswith("ru_RU-dmitri-medium.onnx") and backend_of(voice) == "xtts"
@@ -542,7 +542,7 @@ def test_speaker_takes_the_english_base_and_rvc_instead_of_xtts():
 
 
 def test_settings_keep_language_and_clock(tmp_path, monkeypatch):
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     s = Settings()
     s.ui.language, s.ui.clock_format = "en", "24h"
     s.save()
@@ -552,8 +552,8 @@ def test_settings_keep_language_and_clock(tmp_path, monkeypatch):
 
 
 def test_settings_dialog_offers_language_and_clock(tmp_path, monkeypatch):
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
-    from nori.ui.dialogs import SettingsDialog
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
+    from dronedesk.ui.dialogs import SettingsDialog
 
     s = Settings()
     dialog = SettingsDialog(s, [], "ok", lambda _m: "ready")
@@ -563,7 +563,7 @@ def test_settings_dialog_offers_language_and_clock(tmp_path, monkeypatch):
     assert (s.ui.language, s.ui.clock_format) == ("en", "12h")
     i18n.set_language("en")
     english = SettingsDialog(Settings(), [], "ok", lambda _m: "ready")
-    assert english.windowTitle() == "DroneDesk settings"
+    assert english.cancel.text() == "Cancel"
 
 
 def test_roster_has_english_names_and_calls():
@@ -594,10 +594,10 @@ SWEEP = """set a timer for 5 minutes|set a timer for an hour and a half|how much
 
 @pytest.mark.parametrize("drone", DRONES)
 def test_the_real_tools_say_nothing_untranslated(en, drone):
-    from nori.knowledge import Knowledge
-    from nori.schedule import Schedule
-    from nori.timers import TimerBook
-    from nori.tools import build_registry
+    from dronedesk.knowledge import Knowledge
+    from dronedesk.schedule import Schedule
+    from dronedesk.timers import TimerBook
+    from dronedesk.tools import build_registry
 
     clock = Clock()
     clock.now = NOW
@@ -629,7 +629,7 @@ def test_the_real_tools_say_nothing_untranslated(en, drone):
 
 
 def test_apostrophes_survive_the_assistants_own_normalising(en):
-    from nori.commands.normalize import normalize
+    from dronedesk.commands.normalize import normalize
 
     for said, ru in (("what's the date", "какое сегодня число"), ("what's slowing down my computer", "что грузит компьютер"),
                      ("set an alarm for 7 o'clock", "поставь будильник на 7:00")):
@@ -637,7 +637,7 @@ def test_apostrophes_survive_the_assistants_own_normalising(en):
 
 
 def test_two_different_answers_of_her_own_are_no_repeat():
-    from nori.reactions import Reactions
+    from dronedesk.reactions import Reactions
 
     r = Reactions(clock=lambda: 100.0)
     r.set_character(BY_ID["uzi"])

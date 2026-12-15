@@ -1,9 +1,9 @@
 """Put your own copy of the soundtrack into DroneDesk: python scripts/import_ost.py <folder>
 
 <folder> holds one folder per album (Pilot, Volume 1, Volume 2, Volume 3), each with the songs and, if you like, a cover
-picture. The order and the titles come from nori/media/ost/ost.json; a song is found by its title whatever the file
+picture. The order and the titles come from dronedesk/media/ost/ost.json; a song is found by its title whatever the file
 system did to the punctuation ("Uzi Doesn t Read The Assignment.m4a"). Files are copied, never moved or changed:
-nori/media/ost/<album>/01.m4a, 02.m4a, ... and cover.<ext>.
+dronedesk/media/ost/<album>/01.m4a, 02.m4a, ... and cover.<ext>.
 
 Nothing is downloaded. The music is not part of the public repository (THIRD_PARTY_NOTICES.md)."""
 
@@ -17,7 +17,7 @@ from pathlib import Path
 
 AUDIO = {".mp3", ".wav", ".flac", ".ogg", ".oga", ".opus", ".m4a", ".aac", ".wma"}
 IMAGES = {".jpg", ".jpeg", ".png", ".webp"}
-OST = Path(__file__).resolve().parent.parent / "nori" / "media" / "ost"
+OST = Path(__file__).resolve().parent.parent / "dronedesk" / "media" / "ost"
 
 
 def key(text: str) -> str:

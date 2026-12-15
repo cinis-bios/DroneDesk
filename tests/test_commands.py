@@ -2,10 +2,10 @@
 
 import pytest
 
-from nori.commands.engine import Ask, Call, Engine, NoMatch, Reply, Target
-from nori.commands.names import candidates
-from nori.commands.normalize import normalize, tokenize
-from nori.commands.parsers import parse_keys, parse_level, parse_timestamp
+from dronedesk.commands.engine import Ask, Call, Engine, NoMatch, Reply, Target
+from dronedesk.commands.names import candidates
+from dronedesk.commands.normalize import normalize, tokenize
+from dronedesk.commands.parsers import parse_keys, parse_level, parse_timestamp
 
 
 class FakeResolver:

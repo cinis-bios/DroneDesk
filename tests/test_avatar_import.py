@@ -15,11 +15,11 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtCore import QBuffer, QIODevice, QRectF  # noqa: E402
 from PySide6.QtGui import QColor, QGuiApplication, QImage  # noqa: E402
 
-from nori.avatar.godotvar import MAX_DEPTH, Vec, VariantError, load_store_var  # noqa: E402
-from nori.avatar.importer import Profile, import_model  # noqa: E402
-from nori.avatar.remix import Model, RemixError  # noqa: E402
-from nori.avatar.rig import Rig  # noqa: E402
-from nori.ui.uistate import UiState  # noqa: E402
+from dronedesk.avatar.godotvar import MAX_DEPTH, Vec, VariantError, load_store_var  # noqa: E402
+from dronedesk.avatar.importer import Profile, import_model  # noqa: E402
+from dronedesk.avatar.remix import Model, RemixError  # noqa: E402
+from dronedesk.avatar.rig import Rig  # noqa: E402
+from dronedesk.ui.uistate import UiState  # noqa: E402
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -395,7 +395,7 @@ def model_with_parts(tmp_path):
 
 
 def test_a_model_with_parts_is_imported_part_by_part(tmp_path):
-    from nori.avatar.importer import Parts
+    from dronedesk.avatar.importer import Parts
 
     profile = synthetic_profile()
     profile.eyes_group, profile.mouths_group = "BODY/BODY/HEAD/EYES", "BODY/BODY/HEAD/MOUTHS"
@@ -439,8 +439,8 @@ def test_a_model_with_parts_is_imported_part_by_part(tmp_path):
 def test_the_real_mini_models_have_their_parts_when_the_art_is_here(tmp_path):
     from pathlib import Path
 
-    from nori.avatar.importer import mini_profile
-    from nori.avatar.remix import Model
+    from dronedesk.avatar.importer import mini_profile
+    from dronedesk.avatar.remix import Model
 
     art = Path(__file__).resolve().parents[2] / "dronedesk-promo" / "source-art"
     if not (art / "MINIV.pngRemix").is_file():

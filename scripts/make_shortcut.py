@@ -3,7 +3,7 @@
     .venv\\Scripts\\python.exe scripts\\make_shortcut.py
 
 Makes an icon from the active drone (or the plain mark when no picture is imported yet) and two ordinary Windows
-shortcuts to pythonw + start_nori.pyw: no console window. A second double-click while she runs brings her back on
+shortcuts to pythonw + start_dronedesk.pyw: no console window. A second double-click while she runs brings her back on
 screen. Delete the shortcuts, and nothing else is left behind but the icon in the data folder.
 """
 
@@ -24,10 +24,10 @@ def make_icon(target: Path) -> Path:
     from PySide6.QtCore import QBuffer, QIODevice
     from PySide6.QtGui import QGuiApplication
 
-    from nori.avatar.rig import Rig
-    from nori.characters import current
-    from nori.config import Settings, data_dir
-    from nori.ui.icons import app_icon
+    from dronedesk.avatar.rig import Rig
+    from dronedesk.characters import current
+    from dronedesk.config import Settings, data_dir
+    from dronedesk.ui.icons import app_icon
 
     app = QGuiApplication.instance() or QGuiApplication([])  # noqa: F841 - pictures need an application
     settings = Settings.load()
@@ -64,14 +64,14 @@ def special_folder(name: str) -> Path:
 
 
 def main() -> int:
-    from nori.config import data_dir
+    from dronedesk.config import data_dir
 
     pythonw = Path(sys.executable).with_name("pythonw.exe")
     if not pythonw.is_file():
         print("Нет pythonw.exe рядом с Python: запустите через .venv\\Scripts\\python.exe")
         return 1
     icon = make_icon(data_dir() / "DroneDesk.ico")
-    arguments = f'"{ROOT / "start_nori.pyw"}"'
+    arguments = f'"{ROOT / "start_dronedesk.pyw"}"'
     made = []
     for folder_name in ("Desktop", "Programs"):
         link = special_folder(folder_name) / "DroneDesk.lnk"

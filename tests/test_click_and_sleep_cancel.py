@@ -11,12 +11,12 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from nori.ai import Proposal  # noqa: E402
-from nori.assistant import Assistant, State  # noqa: E402
-from nori.commands.engine import Engine  # noqa: E402
-from nori.config import Settings  # noqa: E402
-from nori.speech.stt import Listener  # noqa: E402
-from nori.tools.base import Param, Registry, Result, Tool  # noqa: E402
+from dronedesk.ai import Proposal  # noqa: E402
+from dronedesk.assistant import Assistant, State  # noqa: E402
+from dronedesk.commands.engine import Engine  # noqa: E402
+from dronedesk.config import Settings  # noqa: E402
+from dronedesk.speech.stt import Listener  # noqa: E402
+from dronedesk.tools.base import Param, Registry, Result, Tool  # noqa: E402
 
 from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver  # noqa: E402
 
@@ -160,7 +160,7 @@ def test_a_command_taken_from_the_queue_just_before_sleep_does_not_run():
     assistant, ran, speaker, *_rest = build()
     assistant._running_epoch = assistant._job_epoch
     assistant.sleep()
-    assistant._run(__import__("nori.commands.engine", fromlist=["Call"]).Call("web.open", {"value": "u", "label": "Ютуб"}))
+    assistant._run(__import__("dronedesk.commands.engine", fromlist=["Call"]).Call("web.open", {"value": "u", "label": "Ютуб"}))
     assert ran == [] and assistant.state is State.SLEEPING
 
 
@@ -182,7 +182,7 @@ def test_the_result_of_a_cancelled_command_is_not_said():
     assistant.registry.register(Tool("web.find", "x", slow_tool, {"query": Param(str)}))
     assistant._cancel_ai = threading.Event()
     assistant._running_epoch = assistant._job_epoch
-    from nori.commands.engine import Call
+    from dronedesk.commands.engine import Call
 
     assistant._run(Call("web.find", {"query": "x"}))
     assert ran == ["x"]  # a tool already started cannot be taken back

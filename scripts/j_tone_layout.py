@@ -1,4 +1,4 @@
-"""Which tone each of J's own English lines is voiced in (same interface as uzi_tone_layout.py, used via NORI_CHAR=j).
+"""Which tone each of J's own English lines is voiced in (same interface as uzi_tone_layout.py, used via DRONEDESK_CHAR=j).
 Four tones, each a reference clip cut from J's real English dub (voice-data/j_en/refs, made by j_tone_pick.py from the clip's measured
 speed / pitch range / loudness) plus exaggeration / cfg / temperature. Groups follow the situations of Uzi's layout: J is a controlled,
 corporate drone, so her 'goryachaya' is emphatic rather than explosive and the numbers are a little lower.
@@ -32,7 +32,7 @@ for _group in ("about@j", "avatar_switch@j"):  # Uzi's layout has these for Uzi'
 
 
 def tone_of_text() -> dict[str, str]:
-    from nori.voicelines import lines_for
+    from dronedesk.voicelines import lines_for
     return {t: GROUP_TONE[g] for g, texts in lines_for("j", "en").items() for t in texts}
 
 
@@ -49,7 +49,7 @@ def tone_of_filled() -> dict[str, str]:
 
 
 def check() -> dict[str, int]:
-    from nori.voicelines import lines_for
+    from dronedesk.voicelines import lines_for
     groups = set(lines_for("j", "en"))
     missing = groups - set(GROUP_TONE)
     assert not missing, f"no tone for: {sorted(missing)}"

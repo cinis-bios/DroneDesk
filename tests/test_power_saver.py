@@ -10,8 +10,8 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from nori.assistant import State  # noqa: E402
-from nori.power import Power, PowerSaver, parse, read_power  # noqa: E402
+from dronedesk.assistant import State  # noqa: E402
+from dronedesk.power import Power, PowerSaver, parse, read_power  # noqa: E402
 
 from test_assistant import world  # noqa: E402,F401  (fixture)
 
@@ -183,7 +183,7 @@ def test_the_same_news_twice_is_one_message(world):
 def test_the_idle_avatar_is_redrawn_less_often_while_saving():
     from PySide6.QtWidgets import QApplication
 
-    from nori.ui.avatar import Avatar
+    from dronedesk.ui.avatar import Avatar
 
     QApplication.instance() or QApplication([])
     a = Avatar(size=150, animation="enhanced")
@@ -199,13 +199,13 @@ def test_the_idle_avatar_is_redrawn_less_often_while_saving():
 
 
 def test_the_application_reads_the_battery_and_tells_the_assistant_the_avatar_and_the_tray(world, monkeypatch):
-    """NoriApp._check_power on stand-ins: the same function the 30-second timer calls."""
+    """DroneDeskApp._check_power on stand-ins: the same function the 30-second timer calls."""
     import types
 
     from PySide6.QtWidgets import QApplication
 
-    import nori.app as app_module
-    from nori.ui.avatar import Avatar
+    import dronedesk.app as app_module
+    from dronedesk.ui.avatar import Avatar
 
     QApplication.instance() or QApplication([])
     assistant, _ran, _speaker, listener, *_ = world
@@ -214,13 +214,13 @@ def test_the_application_reads_the_battery_and_tells_the_assistant_the_avatar_an
                                avatar=Avatar(size=150), tray=types.SimpleNamespace(setToolTip=tips.append))
     reading = [Power(18, True)]
     monkeypatch.setattr(app_module, "read_power", lambda: reading[0])
-    app_module.NoriApp._check_power(me)
+    app_module.DroneDeskApp._check_power(me)
     assert assistant.power_saver and assistant.state is State.SLEEPING and not listener.open
     assert me.avatar.saving_power and tips[-1].endswith("экономия батареи")
-    app_module.NoriApp._check_power(me)  # the same reading again: nothing new
+    app_module.DroneDeskApp._check_power(me)  # the same reading again: nothing new
     assert len(tips) == 1
     reading[0] = Power(18, False)  # the charger
-    app_module.NoriApp._check_power(me)
+    app_module.DroneDeskApp._check_power(me)
     assert not assistant.power_saver and assistant.state is State.WAITING and listener.open
     assert not me.avatar.saving_power and tips[-1] == app_module.PRODUCT
 
@@ -228,17 +228,17 @@ def test_the_application_reads_the_battery_and_tells_the_assistant_the_avatar_an
 def test_switching_the_saver_off_in_the_settings_lets_go_at_once(world, monkeypatch):
     import types
 
-    import nori.app as app_module
+    import dronedesk.app as app_module
     from PySide6.QtWidgets import QApplication
-    from nori.ui.avatar import Avatar
+    from dronedesk.ui.avatar import Avatar
 
     QApplication.instance() or QApplication([])
     assistant, *_ = world
     me = types.SimpleNamespace(power_policy=PowerSaver(), settings=assistant.settings, assistant=assistant,
                                avatar=Avatar(size=150), tray=types.SimpleNamespace(setToolTip=lambda _t: None))
     monkeypatch.setattr(app_module, "read_power", lambda: Power(10, True))
-    app_module.NoriApp._check_power(me)
+    app_module.DroneDeskApp._check_power(me)
     assert assistant.power_saver
     assistant.settings.power.saver = False
-    app_module.NoriApp._check_power(me)
+    app_module.DroneDeskApp._check_power(me)
     assert not assistant.power_saver and assistant.state is State.WAITING

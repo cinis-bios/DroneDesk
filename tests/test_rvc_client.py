@@ -11,9 +11,9 @@ import textwrap
 import numpy as np
 import pytest
 
-from nori.config import VoiceConfig
-from nori.speech.rvc_client import RvcClient, RvcError
-from nori.speech.tts import VoiceError, check_voice
+from dronedesk.config import VoiceConfig
+from dronedesk.speech.rvc_client import RvcClient, RvcError
+from dronedesk.speech.tts import VoiceError, check_voice
 
 FAKE_WORKER = textwrap.dedent('''
     import os, struct, sys

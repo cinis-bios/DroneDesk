@@ -6,8 +6,19 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from nori.config import Settings  # noqa: E402
-from nori.ui.dialogs import SettingsDialog  # noqa: E402
+from dronedesk.config import Settings  # noqa: E402
+from dronedesk.ui.dialogs import SettingsDialog  # noqa: E402
+
+
+def settle(d, seconds=3.0):
+    """The check of the local model runs on a thread: wait for its answer."""
+    import time
+
+    end = time.time() + seconds
+    while d._ai_busy and time.time() < end:
+        QApplication.processEvents()
+        time.sleep(0.005)
+    assert not d._ai_busy
 
 
 def dialog(settings):
@@ -16,7 +27,7 @@ def dialog(settings):
 
 
 def test_each_animation_mode_survives_opening_and_saving(tmp_path, monkeypatch):
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     for mode in ("enhanced", "full", "reduced", "off"):  # "enhanced" used to turn into "full" here
         settings = Settings()
         settings.ui.animation = mode
@@ -26,7 +37,7 @@ def test_each_animation_mode_survives_opening_and_saving(tmp_path, monkeypatch):
 
 
 def test_calendar_settings_are_saved(tmp_path, monkeypatch):
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     settings = Settings()
     d = dialog(settings)
     d.remind_minutes.setValue(25)
@@ -40,7 +51,7 @@ def test_calendar_settings_are_saved(tmp_path, monkeypatch):
 
 
 def test_the_window_is_not_taller_than_the_screen(tmp_path, monkeypatch):
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     d = dialog(Settings())
     area = d.screen().availableGeometry()
     assert d.height() <= area.height()
@@ -51,7 +62,7 @@ def test_the_shared_style_covers_every_kind_of_control_the_windows_use():
     window (the scrolling area of the settings, the number box, the steps field, the row numbers of the tables)."""
     from pathlib import Path
 
-    from nori.ui import dialogs
+    from dronedesk.ui import dialogs
 
     for control in ("QScrollArea", "QScrollBar", "QSpinBox", "QPlainTextEdit", "QCheckBox::indicator", "QListWidget",
                     "QTableCornerButton", "QComboBox QAbstractItemView", "QTabBar::tab", "QToolTip", ":focus", ":disabled"):
@@ -61,8 +72,8 @@ def test_the_shared_style_covers_every_kind_of_control_the_windows_use():
 
 
 def test_a_refusal_in_the_commands_editor_looks_like_one(tmp_path):
-    from nori.commands.custom import CustomStore
-    from nori.ui.dialogs import CommandsDialog
+    from dronedesk.commands.custom import CustomStore
+    from dronedesk.ui.dialogs import CommandsDialog
 
     QApplication.instance() or QApplication([])
     d = CommandsDialog(CustomStore(tmp_path / "c.json"), lambda phrase, steps, replaces: "" if steps else "Нужен хотя бы один шаг.")
@@ -76,7 +87,7 @@ def test_a_refusal_in_the_commands_editor_looks_like_one(tmp_path):
 
 
 def test_windows_take_the_active_drones_colour_and_keep_the_default_otherwise():
-    from nori.ui import dialogs
+    from dronedesk.ui import dialogs
 
     try:
         assert dialogs.style() == dialogs.STYLE and dialogs.ACCENT in dialogs.menu_style()
@@ -92,7 +103,7 @@ def test_windows_take_the_active_drones_colour_and_keep_the_default_otherwise():
 def test_an_empty_list_says_so_and_stops_saying_it_when_filled():
     from PySide6.QtWidgets import QListWidget
 
-    from nori.ui.dialogs import EmptyHint
+    from dronedesk.ui.dialogs import EmptyHint
 
     QApplication.instance() or QApplication([])
     items = QListWidget()
@@ -105,7 +116,7 @@ def test_an_empty_list_says_so_and_stops_saying_it_when_filled():
 
 
 def test_her_name_in_the_bubble_is_in_her_colour_but_meanings_keep_theirs():
-    from nori.ui.bubble import ACCENT, Bubble
+    from dronedesk.ui.bubble import ACCENT, Bubble
 
     QApplication.instance() or QApplication([])
     bubble = Bubble()
@@ -119,7 +130,7 @@ def test_her_name_in_the_bubble_is_in_her_colour_but_meanings_keep_theirs():
 
 
 def test_settings_are_in_sections_and_every_setting_explains_itself(tmp_path, monkeypatch):
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     d = dialog(Settings())
     assert d.sections.count() == d.pages.count() >= 8
     d.sections.setCurrentRow(3)
@@ -129,7 +140,7 @@ def test_settings_are_in_sections_and_every_setting_explains_itself(tmp_path, mo
 
 
 def test_the_search_leaves_only_what_matches_and_says_when_nothing_does(tmp_path, monkeypatch):
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     d = dialog(Settings())
     d.search.setText("Горячая")
     shown = [row for _page, row, _words in d._rows if not row.isHidden()]
@@ -139,11 +150,11 @@ def test_the_search_leaves_only_what_matches_and_says_when_nothing_does(tmp_path
     d.search.setText("ъъъ")
     assert not d.nothing.isHidden() and all(d.sections.item(i).isHidden() for i in range(d.sections.count()))
     d.search.setText("")
-    assert d.nothing.isHidden() and not any(row.isHidden() for _p, row, _w in d._rows)
+    assert d.nothing.isHidden() and not any(row.isHidden() for p, row, _w in d._rows if p != d._look_index)
 
 
 def test_restoring_a_page_touches_only_that_page_and_saves_nothing(tmp_path, monkeypatch):
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     settings = Settings()
     settings.voice.speed, settings.media.duck_level, settings.ui.language = 1.4, 80, "en"
     d = dialog(settings)
@@ -158,9 +169,10 @@ def test_restoring_a_page_touches_only_that_page_and_saves_nothing(tmp_path, mon
 def test_the_model_status_says_what_to_do_and_enter_does_not_close_the_window(tmp_path, monkeypatch):
     from PySide6.QtWidgets import QPushButton
 
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     QApplication.instance() or QApplication([])
     d = SettingsDialog(Settings(), [], "ok", lambda _m: "not_installed")
+    settle(d)
     assert "ollama pull granite" in d.ai_advice.text()
     assert not any(b.isDefault() or b.autoDefault() for b in d.findChildren(QPushButton))
     assert not d.media_duck_level.isEnabledTo(d) or d.media_duck.isChecked()

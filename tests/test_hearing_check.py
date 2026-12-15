@@ -1,12 +1,12 @@
-"""Hearing check shows what was heard even when it was not addressed to NORI; mixed-alphabet words are repaired.
+"""Hearing check shows what was heard even when it was not addressed to DroneDesk; mixed-alphabet words are repaired.
 
 MOCKED recognisers, as in test_second_pass.py.
 """
 
 import pytest
 
-from nori.assistant import State
-from nori.speech.stt import unmix_script
+from dronedesk.assistant import State
+from dronedesk.speech.stt import unmix_script
 
 from test_assistant import world  # noqa: F401  (fixture)
 

@@ -9,14 +9,14 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nori.ai import LocalAI  # noqa: E402
-from nori.assistant import Assistant, State  # noqa: E402
-from nori.catalog import Catalog  # noqa: E402
-from nori.commands.engine import Engine  # noqa: E402
-from nori.config import Settings, data_dir  # noqa: E402
-from nori.memory import AliasStore  # noqa: E402
-from nori.tools import build_registry, yandex_music  # noqa: E402
-from nori.tools.base import Result  # noqa: E402
+from dronedesk.ai import LocalAI  # noqa: E402
+from dronedesk.assistant import Assistant, State  # noqa: E402
+from dronedesk.catalog import Catalog  # noqa: E402
+from dronedesk.commands.engine import Engine  # noqa: E402
+from dronedesk.config import Settings, data_dir  # noqa: E402
+from dronedesk.memory import AliasStore  # noqa: E402
+from dronedesk.tools import build_registry, yandex_music  # noqa: E402
+from dronedesk.tools.base import Result  # noqa: E402
 
 
 class Clock:
@@ -55,10 +55,10 @@ class Ui:
 def main() -> int:
     settings = Settings.load()
     d = data_dir()
-    catalog = Catalog(AliasStore(d / "aliases.json"), d / "apps-cache.json", Path.home() / "Pictures" / "NORI")
+    catalog = Catalog(AliasStore(d / "aliases.json"), d / "apps-cache.json", Path.home() / "Pictures" / "DroneDesk")
     catalog.refresh_apps()
     engine = Engine(catalog, music="yandex" if yandex_music.installed() else "youtube")
-    registry = build_registry(AliasStore(d / "aliases.json"), Path.home() / "Pictures" / "NORI")
+    registry = build_registry(AliasStore(d / "aliases.json"), Path.home() / "Pictures" / "DroneDesk")
     ran = []
     for tool in registry.all():  # record instead of acting
         name = tool.id

@@ -6,8 +6,8 @@ import threading
 
 import pytest
 
-from nori import i18n
-from nori.media import sessions
+from dronedesk import i18n
+from dronedesk.media import sessions
 
 
 @pytest.fixture
@@ -23,7 +23,7 @@ def test_every_media_call_runs_on_the_same_living_thread(media_thread):
         return threading.current_thread()
 
     first, second = sessions._run(where()), sessions._run(where())
-    assert first is second and first.is_alive() and first.name == "nori-winrt"
+    assert first is second and first.is_alive() and first.name == "dronedesk-winrt"
     assert first is not threading.current_thread()
 
 
@@ -71,7 +71,7 @@ def test_a_failed_snapshot_asks_windows_for_a_new_manager_next_time(monkeypatch,
 
 def test_the_voice_worker_starts_with_one_openblas_thread(monkeypatch, tmp_path):
     """faiss's OpenBLAS reserved a buffer per processor thread on import: +1141 MB measured, +18 MB with one thread."""
-    from nori.speech import rvc_client
+    from dronedesk.speech import rvc_client
 
     seen = {}
 
@@ -92,10 +92,10 @@ def test_her_english_sentence_with_a_russian_name_survives_a_second_pass():
     before = i18n.language() if hasattr(i18n, "language") else "ru"
     i18n.set_language("en")
     try:
-        first = i18n.localize("Открываю Википедия.")
-        assert first == "Opening Википедия."
+        first = i18n.localize("Открываю Госуслуги.")
+        assert first == "Opening Госуслуги."
         assert i18n.localize(first) == first
-        assert i18n.localize("Opening Википедия, boss.") == "Opening Википедия, boss."
-        assert "Привет" not in i18n.localize("Привет, как дела у Википедия сегодня вечером.")  # Russian is still never said
+        assert i18n.localize("Opening Госуслуги, boss.") == "Opening Госуслуги, boss."
+        assert "Привет" not in i18n.localize("Привет, как дела у Госуслуги сегодня вечером.")  # Russian is still never said
     finally:
         i18n.set_language(before)

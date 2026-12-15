@@ -6,10 +6,10 @@ import random
 
 import pytest
 
-from nori.commands.engine import Ask, Call, Compound, Engine, NoMatch, Plan, Reply
-from nori.commands.normalize import normalize
-from nori.commands.repair import repair
-from nori.commands.when import parse_when
+from dronedesk.commands.engine import Ask, Call, Compound, Engine, NoMatch, Plan, Reply
+from dronedesk.commands.normalize import normalize
+from dronedesk.commands.repair import repair
+from dronedesk.commands.when import parse_when
 
 from test_assistant import Resolver
 
@@ -63,11 +63,11 @@ def test_nothing_crashes_the_helpers(seed):
 
 def test_what_is_asked_of_the_tools_is_valid_for_their_declarations(tmp_path):
     """Every call the engine can produce passes the registry's own validation: a rule and its tool agree."""
-    from nori.knowledge import Knowledge
-    from nori.schedule import Schedule
-    from nori.timers import TimerBook
-    from nori.tools import build_registry
-    from nori.tools.base import ValidationError
+    from dronedesk.knowledge import Knowledge
+    from dronedesk.schedule import Schedule
+    from dronedesk.timers import TimerBook
+    from dronedesk.tools import build_registry
+    from dronedesk.tools.base import ValidationError
 
     registry = build_registry(aliases=None, screenshot_dir=tmp_path, timers=TimerBook(None), knowledge=Knowledge(None),
                               schedule=Schedule(None))

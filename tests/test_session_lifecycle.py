@@ -9,11 +9,11 @@ ran ("поставь музыку" = resume) and the rest was thrown away; a cli
 
 import pytest
 
-from nori.assistant import Assistant, State
-from nori.commands.engine import Call, Compound, Engine
-from nori.config import Settings
-from nori.entities import EntityStore
-from nori.tools.base import Param, Registry, Result, Risk, Tool
+from dronedesk.assistant import Assistant, State
+from dronedesk.commands.engine import Call, Compound, Engine
+from dronedesk.config import Settings
+from dronedesk.entities import EntityStore
+from dronedesk.tools.base import Param, Registry, Result, Risk, Tool
 
 from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver
 

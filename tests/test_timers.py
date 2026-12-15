@@ -12,12 +12,12 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from nori.assistant import Assistant, State  # noqa: E402
-from nori.commands.engine import Ask, Call, Compound, Engine, Reply  # noqa: E402
-from nori.commands.parsers import clock_time, format_number, seconds_until, split_duration  # noqa: E402
-from nori.config import Settings  # noqa: E402
-from nori.timers import LATE_AFTER, MAX_TIMERS, TimerBook, clock_text, spell_seconds  # noqa: E402
-from nori.tools import build_registry  # noqa: E402
+from dronedesk.assistant import Assistant, State  # noqa: E402
+from dronedesk.commands.engine import Ask, Call, Compound, Engine, Reply  # noqa: E402
+from dronedesk.commands.parsers import clock_time, format_number, seconds_until, split_duration  # noqa: E402
+from dronedesk.config import Settings  # noqa: E402
+from dronedesk.timers import LATE_AFTER, MAX_TIMERS, TimerBook, clock_text, spell_seconds  # noqa: E402
+from dronedesk.tools import build_registry  # noqa: E402
 
 from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver  # noqa: E402
 
@@ -494,7 +494,7 @@ def test_a_timer_missed_while_off_is_announced_once_at_the_start(world, tmp_path
 
 
 def test_right_after_the_start_a_due_timer_waits_for_the_voice(world):
-    from nori.assistant import VOICE_WAIT_S
+    from dronedesk.assistant import VOICE_WAIT_S
 
     assistant, book, speaker, listener, ui, clock = world
     speaker.ready = False  # the voice is still loading
@@ -508,7 +508,7 @@ def test_right_after_the_start_a_due_timer_waits_for_the_voice(world):
 
 
 def test_a_voice_that_never_loads_does_not_hold_a_timer_for_ever(world):
-    from nori.assistant import VOICE_WAIT_S
+    from dronedesk.assistant import VOICE_WAIT_S
 
     assistant, book, speaker, listener, ui, clock = world
     speaker.ready = False
@@ -544,7 +544,7 @@ def test_repeat_says_the_last_thing_again(world):
 
 
 def test_help_mentions_the_new_things():
-    from nori.assistant import HELP_TEXT
+    from dronedesk.assistant import HELP_TEXT
 
     for word in ("таймеры", "напоминания", "заряд"):
         assert word in HELP_TEXT
@@ -553,7 +553,7 @@ def test_help_mentions_the_new_things():
 # ------------------------------------------------------------- battery, power
 
 def test_battery_is_read_and_said(world, monkeypatch):
-    from nori import power
+    from dronedesk import power
 
     assistant, _book, speaker, _l, _ui, clock = world
     monkeypatch.setattr(power, "read_power", lambda: power.Power(64, True))
@@ -578,7 +578,7 @@ class _Done:
 
 @pytest.fixture
 def shutdown_calls(monkeypatch):
-    from nori.tools import system
+    from dronedesk.tools import system
 
     calls = []
     monkeypatch.setattr(system.subprocess, "run", lambda args, **kw: (calls.append(args), _Done())[1])
@@ -615,7 +615,7 @@ def test_the_restart_and_the_cancel_use_the_right_switches(world, shutdown_calls
 
 
 def test_windows_refusing_is_said_honestly(world, monkeypatch):
-    from nori.tools import system
+    from dronedesk.tools import system
 
     assistant, _book, speaker, *_rest = world
     monkeypatch.setattr(system.subprocess, "run", lambda args, **kw: _Done(1116))

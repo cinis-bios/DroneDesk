@@ -11,14 +11,14 @@ from PySide6.QtCore import QPoint
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-import nori.ui.avatar as module  # noqa: E402
-from nori.assistant import Assistant, State  # noqa: E402
-from nori.characters import BY_ID, ROSTER  # noqa: E402
-from nori.commands.engine import Call, Engine  # noqa: E402
-from nori.config import Settings  # noqa: E402
-from nori.eggs import EGGS, KEYS, egg_line  # noqa: E402
-from nori.timers import TimerBook  # noqa: E402
-from nori.tools import build_registry  # noqa: E402
+import dronedesk.ui.avatar as module  # noqa: E402
+from dronedesk.assistant import Assistant, State  # noqa: E402
+from dronedesk.characters import BY_ID, ROSTER  # noqa: E402
+from dronedesk.commands.engine import Call, Engine  # noqa: E402
+from dronedesk.config import Settings  # noqa: E402
+from dronedesk.eggs import EGGS, KEYS, egg_line  # noqa: E402
+from dronedesk.timers import TimerBook  # noqa: E402
+from dronedesk.tools import build_registry  # noqa: E402
 
 from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver  # noqa: E402
 from test_avatar_desk import alpha_of, desk_avatar, grab, qt  # noqa: E402,F401  (fixtures)
@@ -271,7 +271,7 @@ def test_a_glitch_flickers_and_a_swap_fades_in(desk_avatar, clock):
 def test_special_days_have_their_own_greetings():
     import datetime
 
-    from nori.eggs import date_line
+    from dronedesk.eggs import date_line
 
     for c in ROSTER:
         assert date_line(c.id, datetime.date(2027, 1, 1)) and date_line(c.id, datetime.date(2026, 12, 31))
@@ -283,7 +283,7 @@ def test_the_new_drone_says_who_she_is_when_she_takes_over(world):
     assistant, speaker, _ui, clock_, _e = world
     assistant.on_character = lambda _id: None
     assistant.on_final("нори переключись на ви")
-    v_lines = {*BY_ID["v"].lines["avatar_switch"]}  # her library (nori/voicelines/v.py); Nori has no special line for her
+    v_lines = {*BY_ID["v"].lines["avatar_switch"]}  # her library (dronedesk/voicelines/v.py); Nori has no special line for her
     assert speaker.said[-1] in v_lines
     assistant.settings.ui.easter_eggs = False  # the switch line is her personality, not an easter egg: it stays
     clock_.now += 20

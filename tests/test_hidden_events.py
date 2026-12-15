@@ -1,4 +1,4 @@
-"""The hidden events (nori/hidden.py, nori/voicelines/hidden.py): the drones' world, the 20 switches, the dialogue chains,
+"""The hidden events (dronedesk/hidden.py, dronedesk/voicelines/hidden.py): the drones' world, the 20 switches, the dialogue chains,
 the moments a session creates, the night, J's working day, the opt-in count, and the one gate that keeps all of it rare.
 
 MOCKED: the tools (a fake registry), the speaker, the microphone, the model, the local hour (conftest pins a weekday
@@ -11,13 +11,13 @@ import time
 
 import pytest
 
-from nori import hidden
-from nori.characters import BY_ID
-from nori.commands.engine import Engine, NoMatch
-from nori.config import Settings
-from nori.hidden import BODY, CHAINS, Hidden, Usage
-from nori.reactions import Reactions
-from nori.voicelines import CATEGORIES, lines_for
+from dronedesk import hidden
+from dronedesk.characters import BY_ID
+from dronedesk.commands.engine import Engine, NoMatch
+from dronedesk.config import Settings
+from dronedesk.hidden import BODY, CHAINS, Hidden, Usage
+from dronedesk.reactions import Reactions
+from dronedesk.voicelines import CATEGORIES, lines_for
 
 from test_assistant import Clock, Resolver  # noqa: E402
 from test_personality import say, world  # noqa: E402,F401  (fixture)
@@ -445,7 +445,7 @@ def test_the_count_is_kept_and_told_once_a_week(tmp_path):
 
 
 def test_every_body_reaction_is_one_the_avatar_has():
-    from nori.ui.animation import CLIPS  # the moves the avatar has (they lived in Avatar.react before the state machine)
+    from dronedesk.ui.animation import CLIPS  # the moves the avatar has (they lived in Avatar.react before the state machine)
 
     for kind in (*BODY.values(), "glitch", "annoyed"):
         assert kind in CLIPS, kind
@@ -474,7 +474,7 @@ def test_the_chain_triggers_belong_to_their_drone_only():
 def test_n_s_own_lines_keep_their_grammar_and_only_the_tools_words_are_turned(world):
     """N's lines are written as a he already: "она сказала" in his line about V must stay. The tools' feminine verbs about
     the assistant ("Не нашла.") are turned for him."""
-    from nori.tools.base import Result
+    from dronedesk.tools.base import Result
 
     assistant, _ran, _speaker, ui, _ai, _clock = world
     assistant.set_character(BY_ID["n"])

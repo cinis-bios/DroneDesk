@@ -13,17 +13,17 @@ from pathlib import Path
 
 import pytest
 
-from nori.productivity import documents as docs
-from nori.productivity import routing, web
-from nori.productivity.connectors import ConnectorManager, Connector, State, connector_of
-from nori.productivity.files import FileManager, PathRefused, folder_of, types_of
-from nori.productivity.memory import ProjectMemory, Refused, looks_secret
-from nori.productivity.permissions import Permissions
-from nori.productivity.plan import Executor, PlanError, Step, check
-from nori.productivity.reminders import ReminderBook
-from nori.productivity.store import Store
-from nori.productivity.summarize import SummaryError, bullets, clean, summarize
-from nori.tools.base import Access, LogEntry, Param, Registry, Result, Risk, Tool
+from dronedesk.productivity import documents as docs
+from dronedesk.productivity import routing, web
+from dronedesk.productivity.connectors import ConnectorManager, Connector, State, connector_of
+from dronedesk.productivity.files import FileManager, PathRefused, folder_of, types_of
+from dronedesk.productivity.memory import ProjectMemory, Refused, looks_secret
+from dronedesk.productivity.permissions import Permissions
+from dronedesk.productivity.plan import Executor, PlanError, Step, check
+from dronedesk.productivity.reminders import ReminderBook
+from dronedesk.productivity.store import Store
+from dronedesk.productivity.summarize import SummaryError, bullets, clean, summarize
+from dronedesk.tools.base import Access, LogEntry, Param, Registry, Result, Risk, Tool
 
 NOW = dt.datetime(2026, 11, 6, 10, 0).timestamp()  # a Friday
 
@@ -291,8 +291,8 @@ def test_find_by_word_stems_and_day(book):
 
 
 def test_the_old_json_reminders_are_imported_once(tmp_path):
-    from nori.schedule import Schedule
-    from nori.timers import TimerBook
+    from dronedesk.schedule import Schedule
+    from dronedesk.timers import TimerBook
 
     clock = Clock()
     timers = TimerBook(tmp_path / "timers.json", clock)
@@ -357,7 +357,7 @@ def test_paths_outside_the_approved_folders_and_system_paths_are_refused(folders
 
 
 def test_open_never_runs_a_program_a_script_or_a_shortcut(folders):
-    from nori.productivity.files import RunsCode
+    from dronedesk.productivity.files import RunsCode
 
     opened = []
     fm = FileManager(roots=folders, opener=opened.append)

@@ -5,7 +5,7 @@ Real case (screenshot, 2026-10-28): the bubble said  web.youtube: {"query": "Cra
 
 import pytest
 
-from nori.ai import LocalAI, Proposal, is_leak
+from dronedesk.ai import LocalAI, Proposal, is_leak
 
 
 @pytest.mark.parametrize("text", [

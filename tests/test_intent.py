@@ -2,8 +2,8 @@
 
 import pytest
 
-from nori.commands.engine import Call, Engine, NoMatch, Reply
-from nori.commands.intent import simplify
+from dronedesk.commands.engine import Call, Engine, NoMatch, Reply
+from dronedesk.commands.intent import simplify
 
 from test_commands import FakeResolver
 

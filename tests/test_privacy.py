@@ -1,13 +1,13 @@
-"""Secrets stay out of everything kept between runs (nori/privacy.py): the chat history and the saved memory."""
+"""Secrets stay out of everything kept between runs (dronedesk/privacy.py): the chat history and the saved memory."""
 
 import json
 import threading
 
 import pytest
 
-from nori.ai import LocalAI
-from nori.config import AiConfig
-from nori.privacy import looks_secret, without_secrets
+from dronedesk.ai import LocalAI
+from dronedesk.config import AiConfig
+from dronedesk.privacy import looks_secret, without_secrets
 
 from test_ai_memory import Response
 
@@ -16,11 +16,11 @@ from test_ai_memory import Response
 def sent(monkeypatch):
     box = type("Box", (), {"bodies": [], "answer": ["Хорошо."]})()
 
-    def urlopen(request, timeout=None):
+    def urlopen(request, timeout=None, cancel=None):
         box.bodies.append(json.loads(request.data))
         return Response(box.answer)
 
-    monkeypatch.setattr("urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("dronedesk.ai._open", urlopen)
     return box
 
 
@@ -82,6 +82,6 @@ def test_without_secrets_takes_the_pair():
 
 
 def test_the_memory_uses_the_same_filter():
-    from nori.productivity import memory
+    from dronedesk.productivity import memory
 
     assert memory.looks_secret is looks_secret

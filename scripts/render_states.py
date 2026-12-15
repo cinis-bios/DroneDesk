@@ -2,7 +2,7 @@
 
     .venv\\Scripts\\python.exe scripts\\render_states.py out.png [--builtin]
 
-Shows the character installed in NORI's data folder; --builtin forces the drawn placeholder instead.
+Shows the character installed in DroneDesk's data folder; --builtin forces the drawn placeholder instead.
 """
 
 import os
@@ -16,9 +16,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtGui import QColor, QImage, QPainter  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from nori.assistant import State  # noqa: E402
-from nori.config import data_dir  # noqa: E402
-from nori.ui.avatar import Avatar  # noqa: E402
+from dronedesk.assistant import State  # noqa: E402
+from dronedesk.config import data_dir  # noqa: E402
+from dronedesk.ui.avatar import Avatar  # noqa: E402
 
 app = QApplication([])
 args = [a for a in sys.argv[1:] if not a.startswith("--")]

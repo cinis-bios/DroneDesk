@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtWidgets import QWidget
 
-from nori.config import MediaConfig
-from nori.media import sessions
-from nori.tools import media
+from dronedesk.config import MediaConfig
+from dronedesk.media import sessions
+from dronedesk.tools import media
 
 
 def test_an_absent_explicit_source_never_falls_back_to_another_player():
@@ -78,7 +78,7 @@ def test_supported_external_controls_target_only_the_selected_session(monkeypatc
 
 @pytest.fixture
 def window(tmp_path, monkeypatch):
-    from nori.ui import player as ui
+    from dronedesk.ui import player as ui
 
     monkeypatch.setattr(ui, "data_dir", lambda: tmp_path)
     monkeypatch.setattr(ui.MediaPlayer, "rescan", lambda self, initial=False: self.library_ready.set())
@@ -109,7 +109,7 @@ def test_explicit_missing_external_source_clears_stale_progress_and_never_contro
 
 
 def test_external_slider_seeks_the_current_source_instead_of_an_unused_field(window, monkeypatch):
-    from nori.ui import player as ui
+    from dronedesk.ui import player as ui
 
     calls = []
     monkeypatch.setattr(sessions, "control", lambda *args: calls.append(args))

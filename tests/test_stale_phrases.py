@@ -2,8 +2,8 @@
 
 import numpy as np
 
-from nori.config import SttConfig
-from nori.speech import stt
+from dronedesk.config import SttConfig
+from dronedesk.speech import stt
 
 
 def make(finals):
@@ -76,7 +76,7 @@ def test_a_fresh_phrase_is_delivered():
 
 def test_qwen_gives_up_on_a_reading_that_runs_too_long():
     import numpy as np
-    from nori.speech.qwen_asr import QwenAsr
+    from dronedesk.speech.qwen_asr import QwenAsr
 
     class Slow:
         def run(self, *_a, **_k):

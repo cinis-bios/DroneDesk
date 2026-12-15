@@ -18,20 +18,20 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from nori.assistant import Assistant, State  # noqa: E402
-from nori.characters import BY_ID  # noqa: E402
-from nori.commands.engine import Engine  # noqa: E402
-from nori.config import Settings  # noqa: E402
-from nori.knowledge import Knowledge  # noqa: E402
-from nori.memory import AliasStore  # noqa: E402
-from nori.productivity import documents as docs  # noqa: E402
-from nori.productivity import setup  # noqa: E402
-from nori.productivity.connectors import GOOGLE_SERVICES  # noqa: E402
-from nori.productivity.credentials import MemoryVault  # noqa: E402
-from nori.schedule import Schedule  # noqa: E402
-from nori.timers import TimerBook  # noqa: E402
-from nori.tools import build_registry  # noqa: E402
-from nori.voicelines import lines_for  # noqa: E402
+from dronedesk.assistant import Assistant, State  # noqa: E402
+from dronedesk.characters import BY_ID  # noqa: E402
+from dronedesk.commands.engine import Engine  # noqa: E402
+from dronedesk.config import Settings  # noqa: E402
+from dronedesk.knowledge import Knowledge  # noqa: E402
+from dronedesk.memory import AliasStore  # noqa: E402
+from dronedesk.productivity import documents as docs  # noqa: E402
+from dronedesk.productivity import setup  # noqa: E402
+from dronedesk.productivity.connectors import GOOGLE_SERVICES  # noqa: E402
+from dronedesk.productivity.credentials import MemoryVault  # noqa: E402
+from dronedesk.schedule import Schedule  # noqa: E402
+from dronedesk.timers import TimerBook  # noqa: E402
+from dronedesk.tools import build_registry  # noqa: E402
+from dronedesk.voicelines import lines_for  # noqa: E402
 
 from test_assistant import FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver  # noqa: E402
 
@@ -452,7 +452,7 @@ def test_quiet_reminders_are_shown_not_said(world):
 
 
 def test_the_model_cannot_propose_a_high_risk_tool_and_its_sensitive_proposals_ask(world):
-    from nori.ai import Proposal
+    from dronedesk.ai import Proposal
 
     w = world
     w.ai.answer = Proposal("gmail.send", {})
@@ -499,7 +499,7 @@ def test_several_matching_files_make_her_ask_which_and_the_answer_resumes_the_pl
 
 
 def test_google_sign_in_keeps_the_token_in_the_vault_only(world, tmp_path):
-    from nori.productivity.google_auth import GoogleAuth
+    from dronedesk.productivity.google_auth import GoogleAuth
 
     vault, opened, posted = MemoryVault(), [], []
 
@@ -544,7 +544,7 @@ def test_revoked_access_clears_the_sign_in_and_says_so(world):
 def test_a_missing_permission_and_no_network_are_reported_not_faked(world):
     import urllib.error
 
-    from nori.productivity.connectors import State
+    from dronedesk.productivity.connectors import State
 
     w = world
     w.suite.gmail.api.transport = lambda request, timeout: (403, {}, json.dumps(
@@ -577,7 +577,7 @@ def test_an_expired_access_token_is_renewed_once(world):
 
 
 def test_an_attachment_that_runs_code_is_never_saved():
-    from nori.productivity.google_api import GoogleError, safe_attachment_name
+    from dronedesk.productivity.google_api import GoogleError, safe_attachment_name
 
     for name in ("invoice.pdf.exe", "setup.msi", "doc.js", "x.lnk"):
         with pytest.raises(GoogleError):

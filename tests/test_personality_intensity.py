@@ -2,8 +2,8 @@
 
 import random
 
-from nori.characters import BY_ID
-from nori.reactions import Reactions
+from dronedesk.characters import BY_ID
+from dronedesk.reactions import Reactions
 
 
 def reactions(intensity):
@@ -41,8 +41,8 @@ def test_half_means_about_half_as_often():
 
 
 def test_the_avatar_does_no_idle_numbers_at_zero(monkeypatch):
-    from nori.assistant import State
-    from nori.ui import avatar as module
+    from dronedesk.assistant import State
+    from dronedesk.ui import avatar as module
 
     clock = [500.0]
     monkeypatch.setattr(module, "_now", lambda: clock[0])

@@ -3,8 +3,8 @@
 MOCKED: no model is loaded here. Real recognition is scripts/audio_check.py.
 """
 
-from nori.assistant import State
-from nori.speech.stt import Endpointer
+from dronedesk.assistant import State
+from dronedesk.speech.stt import Endpointer
 
 from test_assistant import world  # noqa: F401  (fixture)
 

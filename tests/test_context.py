@@ -1,16 +1,16 @@
-"""A phrase that leans on the last command (nori/commands/context.py and Engine._follow_up).
+"""A phrase that leans on the last command (dronedesk/commands/context.py and Engine._follow_up).
 
     «открой ютуб» -> «теперь найди Imagine Dragons» -> «включи первый»
 """
 
 import pytest
 
-from nori.assistant import Assistant
-from nori.commands.context import TTL_S, ActionContext, place_of
-from nori.commands.engine import Call, Engine, NoMatch, Target
-from nori.commands.names import candidates
-from nori.config import Settings
-from nori.tools.base import Param, Registry, Result, Tool
+from dronedesk.assistant import Assistant
+from dronedesk.commands.context import TTL_S, ActionContext, place_of
+from dronedesk.commands.engine import Call, Engine, NoMatch, Target
+from dronedesk.commands.names import candidates
+from dronedesk.config import Settings
+from dronedesk.tools.base import Param, Registry, Result, Tool
 
 
 class Clock:
@@ -128,7 +128,7 @@ def test_in_the_music_app_now_play_means_there(engine):
     ("play the first one", {"query": "imagine dragons", "play": True}),
 ])
 def test_english_follow_ups_use_the_same_local_context(engine, phrase, params):
-    from nori import i18n
+    from dronedesk import i18n
 
     i18n.set_language("en")
     engine.context.note("web.youtube", {"query": "imagine dragons"}, True)
@@ -138,7 +138,7 @@ def test_english_follow_ups_use_the_same_local_context(engine, phrase, params):
 
 
 def test_english_context_does_not_capture_independent_commands(engine):
-    from nori import i18n
+    from dronedesk import i18n
 
     i18n.set_language("en")
     on_youtube(engine)
@@ -148,7 +148,7 @@ def test_english_context_does_not_capture_independent_commands(engine):
     engine.clock_.now += TTL_S + 1
     assert engine.match("now search for recipes").tool == "web.search"
     engine.context.clear()
-    from nori.commands.engine import Reply
+    from dronedesk.commands.engine import Reply
 
     assert isinstance(engine.match("play the first result"), Reply)
 

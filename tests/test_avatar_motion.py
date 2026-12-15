@@ -12,9 +12,9 @@ from PySide6.QtCore import QTimer  # noqa: E402
 from PySide6.QtGui import QColor, QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from nori.assistant import State  # noqa: E402
-from nori.characters import BY_ID, Motion  # noqa: E402
-from nori.ui.avatar import Avatar  # noqa: E402
+from dronedesk.assistant import State  # noqa: E402
+from dronedesk.characters import BY_ID, Motion  # noqa: E402
+from dronedesk.ui.avatar import Avatar  # noqa: E402
 
 
 @pytest.fixture(scope="module")

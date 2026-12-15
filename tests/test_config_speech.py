@@ -4,17 +4,17 @@ import json
 
 import pytest
 
-from nori.config import Settings, SttConfig, VoiceConfig
-from nori.memory import AliasStore
-from nori.speech.stt import SttError, check_model
-from nori.speech.tts import Speaker, VoiceError, check_voice, clean_for_speech
-from nori.tools.base import Param, Registry, Result, Tool
-from nori.ui.hotkey import parse
+from dronedesk.config import Settings, SttConfig, VoiceConfig
+from dronedesk.memory import AliasStore
+from dronedesk.speech.stt import SttError, check_model
+from dronedesk.speech.tts import Speaker, VoiceError, check_voice, clean_for_speech
+from dronedesk.tools.base import Param, Registry, Result, Tool
+from dronedesk.ui.hotkey import parse
 
 
 @pytest.fixture
 def data(tmp_path, monkeypatch):
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     return tmp_path
 
 
@@ -100,7 +100,7 @@ def test_unknown_keys_are_ignored(data):
 
 
 def test_local_ai_points_at_localhost_by_default():
-    from nori.config import AiConfig
+    from dronedesk.config import AiConfig
 
     assert AiConfig().url.startswith("http://127.0.0.1")
 

@@ -11,8 +11,8 @@ from PySide6.QtCore import QEvent, QPoint, Qt  # noqa: E402
 from PySide6.QtGui import QImage, QKeyEvent  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from nori.characters import BY_ID, ROSTER, current  # noqa: E402
-from nori.ui.intro import D_END, F_LENGTH, Intro  # noqa: E402
+from dronedesk.characters import BY_ID, ROSTER, current  # noqa: E402
+from dronedesk.ui.intro import D_END, F_LENGTH, Intro  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -159,7 +159,7 @@ def paint(intro):
 
 
 def test_the_choice_is_announced_at_once_and_reported_at_the_end(qt):
-    from nori.ui.intro import FLY_AT
+    from dronedesk.ui.intro import FLY_AT
 
     intro, got = make(qt)
     with_art(intro)
@@ -217,7 +217,7 @@ def test_a_key_during_the_flight_cuts_it_short_with_her_chosen(qt):
 
 
 def test_the_short_intro_has_no_selection_and_ends_by_itself(qt):
-    from nori.ui.intro import SHORT_LENGTH, SHORT_SPEED
+    from dronedesk.ui.intro import SHORT_LENGTH, SHORT_SPEED
 
     intro = Intro(ROSTER, {c.id: None for c in ROSTER}, "n", short=True)
     intro.resize(1280, 720)
@@ -246,7 +246,7 @@ def test_any_key_or_click_ends_the_short_intro(qt):
 
 
 def test_the_short_intro_runs_the_opening_faster_on_one_continuous_clock(qt):
-    from nori.ui.intro import SHORT_SPEED
+    from dronedesk.ui.intro import SHORT_SPEED
 
     intro = Intro(ROSTER, {c.id: None for c in ROSTER}, "uzi", short=True)
     intro._timer.stop()
@@ -274,10 +274,10 @@ def test_the_title_is_drawn_at_the_screens_pixel_density(qt):
 
 
 def test_the_greeting_is_spoken_only_when_she_is_free_and_not_quiet():
-    from nori.assistant import Assistant
-    from nori.commands.engine import Engine
-    from nori.config import Settings
-    from nori.tools.base import Registry
+    from dronedesk.assistant import Assistant
+    from dronedesk.commands.engine import Engine
+    from dronedesk.config import Settings
+    from dronedesk.tools.base import Registry
 
     from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver
 

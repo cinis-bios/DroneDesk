@@ -13,12 +13,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtGui import QColor, QImage, QPainter  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402  (widgets: other tests in the run open windows)
 
-from nori import brand  # noqa: E402
-from nori.avatar.importer import pick_open_closed  # noqa: E402
-from nori.config import Settings, data_dir  # noqa: E402
-from nori.ui.icons import app_icon, fallback_icon, head_square  # noqa: E402
+from dronedesk import brand  # noqa: E402
+from dronedesk.avatar.importer import pick_open_closed  # noqa: E402
+from dronedesk.config import Settings, data_dir  # noqa: E402
+from dronedesk.ui.icons import app_icon, fallback_icon, head_square  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[1] / "nori"
+ROOT = Path(__file__).resolve().parents[1] / "dronedesk"
 
 
 @pytest.fixture(scope="module")
@@ -41,7 +41,7 @@ def test_the_product_is_dronedesk_and_the_wake_word_is_still_nori():
 
 
 def test_the_internal_names_that_hold_user_data_are_unchanged():
-    assert brand.DATA_FOLDER == "NORI2" and data_dir().name == "NORI2" or os.environ.get("NORI_DATA_DIR")
+    assert brand.DATA_FOLDER == "NORI2" and data_dir().name == "NORI2" or os.environ.get("DRONEDESK_DATA_DIR")
     assert Settings().ui.avatar  # an existing settings file keeps pointing at its character
 
 

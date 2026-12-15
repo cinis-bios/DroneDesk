@@ -15,8 +15,10 @@ echo Устанавливаю библиотеки (один раз, неско�
 echo.
 ".venv\Scripts\python.exe" scripts\setup_models.py || (pause & exit /b 1)
 echo.
+".venv\Scripts\python.exe" scripts\setup_hardware.py
+echo.
 echo Проверяю, всё ли на месте...
-".venv\Scripts\python.exe" -m nori --check
+".venv\Scripts\python.exe" -m dronedesk --check
 echo.
 echo Создаю ярлыки на рабочем столе и в меню Пуск...
 ".venv\Scripts\python.exe" scripts\make_shortcut.py

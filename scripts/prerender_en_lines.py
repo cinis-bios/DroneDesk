@@ -1,13 +1,13 @@
-"""Run from nori2 with .venv:  .venv/Scripts/python.exe scripts/prerender_en_lines.py
+"""Run from dronedesk with .venv:  .venv/Scripts/python.exe scripts/prerender_en_lines.py
 
 Every English line Uzi says, command replies first: the catalog's fixed English, the stock replies, then her own lines."""
 from pathlib import Path
 import hashlib, json, re, sys
 sys.path.insert(0, ".")
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from nori import i18n
-from nori.i18n_en import CATALOG
-from nori.voicelines import lines_for
+from dronedesk import i18n
+from dronedesk.i18n_en import CATALOG
+from dronedesk.voicelines import lines_for
 from prerender_voices import REPLIES
 i18n._state["lang"] = "en"
 def walk(x, out):
@@ -18,7 +18,7 @@ def walk(x, out):
         for v in x: walk(v, out)
 stock = [i18n.localize(r) for r in REPLIES]  # the short replies of everyday commands: said most
 catalog = [e for _, e in CATALOG if isinstance(e, str)]  # every fixed English sentence; many are rare errors
-own = []; import os; CHAR = os.environ.get("NORI_CHAR", "uzi"); walk(lines_for(CHAR, "en"), own)
+own = []; import os; CHAR = os.environ.get("DRONEDESK_CHAR", "uzi"); walk(lines_for(CHAR, "en"), own)
 texts = []
 for s in dict.fromkeys(stock + own + catalog):  # in the order they are worth having first: a night may not be enough
     if "{label}" in s:

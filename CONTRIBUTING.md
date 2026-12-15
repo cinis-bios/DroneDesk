@@ -7,7 +7,7 @@ maintainer reviews every contribution and decides what is merged. Please read th
 
 ## Ways to help
 
-- **Report a bug:** open an issue with the Windows version, the DroneDesk version (the first line of `python -m nori --check` shows it), what you said or did, what you expected, and what happened. Attach the relevant lines of
+- **Report a bug:** open an issue with the Windows version, the DroneDesk version (the first line of `python -m dronedesk --check` shows it), what you said or did, what you expected, and what happened. Attach the relevant lines of
   `%APPDATA%\NORI2\logs\nori.log` **after reading them**: the log does not contain what was said (unless you switched the hearing
   check on), but check that it holds nothing private.
 - **Suggest an idea:** open an issue describing the problem first, not only the solution.

@@ -2,7 +2,7 @@
 
 import pytest
 
-from nori.speech.stt import usable_second_reading
+from dronedesk.speech.stt import usable_second_reading
 
 
 @pytest.mark.parametrize("text", ["Продолжение следует...", "Субтитры сделал DimaTorzok", "", "...", "ну"])
@@ -19,7 +19,7 @@ def test_a_different_reading_is_kept():
 
 
 def test_the_prompt_read_back_on_noise_is_dropped_but_the_same_words_said_aloud_are_not():
-    from nori.speech.stt import sounds_like_a_call
+    from dronedesk.speech.stt import sounds_like_a_call
 
     assert usable_second_reading("Нори, включи Imagine Dragons.", "ы") == ""  # nothing like it was heard
     assert usable_second_reading("Нори, включи Imagine Dragons.", "мари включи имэджин драгонс") != ""

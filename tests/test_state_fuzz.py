@@ -5,14 +5,14 @@ import random
 
 import pytest
 
-from nori.assistant import Assistant, State
-from nori.commands.engine import Engine
-from nori.config import Settings
-from nori.knowledge import Knowledge
-from nori.schedule import Schedule
-from nori.timers import TimerBook
-from nori.tools import build_registry
-from nori.tools.base import Param, Result, Risk, Tool
+from dronedesk.assistant import Assistant, State
+from dronedesk.commands.engine import Engine
+from dronedesk.config import Settings
+from dronedesk.knowledge import Knowledge
+from dronedesk.schedule import Schedule
+from dronedesk.timers import TimerBook
+from dronedesk.tools import build_registry
+from dronedesk.tools.base import Param, Result, Risk, Tool
 
 from test_assistant import Clock, FakeAI, FakeSpeaker, FakeUi, Resolver
 

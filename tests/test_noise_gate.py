@@ -1,6 +1,6 @@
 """The noise gate follows the room, so "loud" means louder than this room usually is (quiet voices still count)."""
 
-from nori.speech.stt import NoiseGate
+from dronedesk.speech.stt import NoiseGate
 
 
 def feed(gate, levels):
@@ -59,7 +59,7 @@ def test_the_memory_of_music_fades_quickly_once_it_stops():
 
 
 def test_a_sustained_stretch_is_reported_as_long_not_as_a_command():
-    from nori.speech.stt import Endpointer, sustained_level
+    from dronedesk.speech.stt import Endpointer, sustained_level
 
     ep = Endpointer(max_blocks=100, drop_long=True)
     events = [ep.feed(b"\x40\x00" * 1600, True) for _ in range(120)]
@@ -69,7 +69,7 @@ def test_a_sustained_stretch_is_reported_as_long_not_as_a_command():
 
 
 def test_without_drop_long_the_cut_is_still_an_ordinary_end():
-    from nori.speech.stt import Endpointer
+    from dronedesk.speech.stt import Endpointer
 
     ep = Endpointer(max_blocks=50)
     events = [ep.feed(b"\x40\x00" * 1600, True) for _ in range(120)]

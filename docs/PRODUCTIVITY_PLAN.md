@@ -2,7 +2,7 @@
 
 ## Phase 0: what the repository actually has
 
-| Brief assumes | Reality in `nori2/` |
+| Brief assumes | Reality in `dronedesk/` |
 |---|---|
 | Vosk streaming STT | **Removed 2026-10-28.** `speech/stt.py` runs GigaAM-Multilingual, or Qwen3-ASR-1.7B (`stt.backend="qwen"`, the live setting). |
 | Piper TTS | Piper is the base voice. The live backend is XTTS-v2 (`voice.backend="xtts"`), and RVC is the other option. |

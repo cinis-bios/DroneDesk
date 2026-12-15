@@ -1,9 +1,9 @@
 """Automatic sleep: nobody at the computer (or a locked screen) closes the microphone; coming back wakes her."""
 
-from nori.assistant import Assistant, State
-from nori.commands.engine import Engine
-from nori.config import Settings
-from nori.tools.base import Registry
+from dronedesk.assistant import Assistant, State
+from dronedesk.commands.engine import Engine
+from dronedesk.config import Settings
+from dronedesk.tools.base import Registry
 
 from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver
 

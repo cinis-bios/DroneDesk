@@ -9,12 +9,12 @@ import difflib
 import numpy as np
 import pytest
 
-from nori.assistant import Assistant
-from nori.commands.engine import Engine
-from nori.config import AiConfig, Settings
-from nori.latinize import Latinizer, apply, sound_of_latin, sound_of_russian
-from nori.speech.doubt import GAP_DOUBTFUL, Doubt, WordDoubt
-from nori.tools.base import Param, Registry, Result, Tool
+from dronedesk.assistant import Assistant
+from dronedesk.commands.engine import Engine
+from dronedesk.config import AiConfig, Settings
+from dronedesk.latinize import Latinizer, apply, sound_of_latin, sound_of_russian
+from dronedesk.speech.doubt import GAP_DOUBTFUL, Doubt, WordDoubt
+from dronedesk.tools.base import Param, Registry, Result, Tool
 
 from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver
 

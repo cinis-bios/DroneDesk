@@ -3,8 +3,8 @@
 import json
 import threading
 
-from nori.ai import MAX_SENTENCES, LocalAI
-from nori.config import AiConfig
+from dronedesk.ai import MAX_SENTENCES, LocalAI
+from dronedesk.config import AiConfig
 
 
 class FakeResponse:
@@ -29,7 +29,7 @@ class FakeResponse:
 def test_answer_stops_after_two_sentences_and_closes_the_stream(monkeypatch):
     log = []
     pieces = ["Дерево — это растение. ", "У него есть ствол. ", "Корни ", "держат его. ", "И ещё много слов. "] * 3
-    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: FakeResponse(pieces, log))
+    monkeypatch.setattr("dronedesk.ai._open", lambda *a, **k: FakeResponse(pieces, log))
     ai = LocalAI(AiConfig())
     spoken = []
     answer = ai.ask("что такое дерево", spoken.append, threading.Event())
@@ -41,11 +41,11 @@ def test_answer_stops_after_two_sentences_and_closes_the_stream(monkeypatch):
 
 def test_an_inline_tool_call_is_an_action_never_spoken(monkeypatch):
     # Seen on screen: the model answered web.youtube{"query": "крови музыка", "play": true}
-    from nori.ai import Proposal
+    from dronedesk.ai import Proposal
 
     log = []
     pieces = ['web.youtube{"query": ', '"крови музыка", "play": true}']
-    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: FakeResponse(pieces, log))
+    monkeypatch.setattr("dronedesk.ai._open", lambda *a, **k: FakeResponse(pieces, log))
     spoken = []
     answer = LocalAI(AiConfig()).ask("включи группа крови", spoken.append, threading.Event())
     assert spoken == []
@@ -55,7 +55,7 @@ def test_an_inline_tool_call_is_an_action_never_spoken(monkeypatch):
 
 def test_a_short_answer_is_untouched(monkeypatch):
     log = []
-    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: FakeResponse(["Привет! ", "Чем помочь?"], log))
+    monkeypatch.setattr("dronedesk.ai._open", lambda *a, **k: FakeResponse(["Привет! ", "Чем помочь?"], log))
     ai = LocalAI(AiConfig())
     spoken = []
     ai.ask("привет", spoken.append, threading.Event())

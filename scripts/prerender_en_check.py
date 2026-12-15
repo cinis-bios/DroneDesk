@@ -2,7 +2,7 @@
 (OpenVINO), and notes in qc.json whether what is heard is what was written. A take that fails is redone later by
 prerender_en_chatterbox.py --redo-failed. Idle priority; runs alongside the renderer and stops when it has finished.
 
-Run from nori2 with .venv:  .venv/Scripts/python.exe scripts/prerender_en_check.py
+Run from dronedesk with .venv:  .venv/Scripts/python.exe scripts/prerender_en_check.py
 """
 import ctypes
 import difflib
@@ -24,7 +24,7 @@ import openvino_genai  # noqa: E402
 import soxr  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-BASE = ROOT / "models" / "voices" / os.environ.get("NORI_CHAR", "uzi") / "lines_en"
+BASE = ROOT / "models" / "voices" / os.environ.get("DRONEDESK_CHAR", "uzi") / "lines_en"
 WHISPER = ROOT / "models" / "whisper-ov"
 NUMBERS = {"0": "zero", "1": "one", "2": "two", "3": "three", "4": "four", "5": "five", "6": "six", "7": "seven", "8": "eight",
            "9": "nine", "10": "ten", "15": "fifteen", "20": "twenty", "30": "thirty", "60": "sixty"}

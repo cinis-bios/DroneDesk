@@ -1,9 +1,9 @@
-"""Import a PNGTuber Remix model (.pngRemix) as NORI's avatar.
+"""Import a PNGTuber Remix model (.pngRemix) as DroneDesk's avatar.
 
     .venv\\Scripts\\python.exe scripts\\import_avatar.py "UZI PNGTUBER V.1\\Uziiii.pngRemix"
     .venv\\Scripts\\python.exe scripts\\import_avatar.py model.pngRemix --out C:\\path\\to\\folder --preview sheet.png
 
-The result goes to %APPDATA%\\NORI2\\avatar\\<profile> (NORI picks it up on the next start, or
+The result goes to %APPDATA%\\NORI2\\avatar\\<profile> (DroneDesk picks it up on the next start, or
 from the tray menu: Портрет -> Перечитать). Nothing is changed in the model file, and a previous
 import of the same name is kept next to it as <name>.previous.
 
@@ -21,10 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import QRectF  # noqa: E402
 from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter  # noqa: E402
 
-from nori.avatar.importer import PROFILES, import_model  # noqa: E402
-from nori.avatar.remix import RemixError  # noqa: E402
-from nori.avatar.rig import Rig  # noqa: E402
-from nori.config import data_dir  # noqa: E402
+from dronedesk.avatar.importer import PROFILES, import_model  # noqa: E402
+from dronedesk.avatar.remix import RemixError  # noqa: E402
+from dronedesk.avatar.rig import Rig  # noqa: E402
+from dronedesk.config import data_dir  # noqa: E402
 
 
 def preview(rig: Rig, target: Path, cell_width: int = 260) -> None:
@@ -48,7 +48,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("model", type=Path, help="a .pngRemix file")
     parser.add_argument("--profile", default="uzi", choices=sorted(PROFILES), help="which layout the model has")
-    parser.add_argument("--out", type=Path, help="destination folder (default: NORI's data folder)")
+    parser.add_argument("--out", type=Path, help="destination folder (default: DroneDesk's data folder)")
     parser.add_argument("--preview", type=Path, help="also write a picture of every look")
     args = parser.parse_args()
 

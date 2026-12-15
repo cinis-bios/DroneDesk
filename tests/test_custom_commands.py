@@ -1,16 +1,16 @@
-"""The user's own commands (nori/commands/custom.py): a phrase that stands for a few ordinary commands."""
+"""The user's own commands (dronedesk/commands/custom.py): a phrase that stands for a few ordinary commands."""
 
 import json
 
 import pytest
 
-from nori import i18n
-from nori.assistant import Assistant
-from nori.commands.custom import MAX_STEPS, CustomStore
-from nori.commands.engine import Call, Compound, Engine, NoMatch, Reply
-from nori.config import Settings
-from nori.tools.base import Param, Registry, Result, Risk, Tool
-from nori.ui.dialogs import CommandsDialog
+from dronedesk import i18n
+from dronedesk.assistant import Assistant
+from dronedesk.commands.custom import MAX_STEPS, CustomStore
+from dronedesk.commands.engine import Call, Compound, Engine, NoMatch, Reply
+from dronedesk.config import Settings
+from dronedesk.tools.base import Param, Registry, Result, Risk, Tool
+from dronedesk.ui.dialogs import CommandsDialog
 
 from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver
 

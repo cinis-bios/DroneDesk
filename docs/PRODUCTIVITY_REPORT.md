@@ -20,7 +20,7 @@ mock-tested, but never run against the real thing. *Blocked by credentials*: nee
   - `engine.match`: 0.44 ms per phrase.
   - Windows Credential Manager write, read and delete round trip: OK.
   - Your data had no old reminders to import.
-- **Self-check** (`python -m nori --check`): OK. Its RAM warning is about the machine's current load.
+- **Self-check** (`python -m dronedesk --check`): OK. Its RAM warning is about the machine's current load.
 
 ## Phase by phase
 
@@ -111,10 +111,10 @@ records zero calls).
 ## Files
 
 - **New:**
-  - `nori/productivity/`: `store`, `reminders`, `permissions`, `plan`, `files`, `documents`, `memory`, `web`,
+  - `dronedesk/productivity/`: `store`, `reminders`, `permissions`, `plan`, `files`, `documents`, `memory`, `web`,
     `summarize`, `connectors`, `credentials`, `google_auth`, `google_api`, `context`, `routing`, `setup`
-  - `nori/commands/productivity.py`, `nori/tools/productivity_tools.py`, `nori/tools/google_tools.py`
-  - `nori/ui/productivity_panels.py`, `nori/voicelines/work.py`
+  - `dronedesk/commands/productivity.py`, `dronedesk/tools/productivity_tools.py`, `dronedesk/tools/google_tools.py`
+  - `dronedesk/ui/productivity_panels.py`, `dronedesk/voicelines/work.py`
   - docs: `PRODUCTIVITY_PLAN.md`, `GOOGLE_SETUP.md`, this report
   - three test files
 - **Modified:** `tools/base.py`, `tools/__init__.py`, `tools/personal.py`, `commands/engine.py`, `commands/outcomes.py`,
@@ -124,7 +124,7 @@ records zero calls).
 ## What you need to do
 
 1. If you use another venv: `pip install -r requirements.txt` (python-docx, openpyxl, python-pptx, pypdf, tzdata are
-   new). They are already installed in `nori2/.venv`.
+   new). They are already installed in `dronedesk/.venv`.
 2. For Google: follow `GOOGLE_SETUP.md`, then **Подключения → Подключить Google**.
 3. Optional settings in `settings.json` → `productivity`:
    - `timezone`, `missed`, `quiet_reminders`

@@ -14,16 +14,16 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from nori.assistant import Assistant, State  # noqa: E402
-from nori.commands.engine import Ask, Call, Engine, NoMatch, Reply  # noqa: E402
-from nori.commands.when import parse_when  # noqa: E402
-from nori.config import Settings  # noqa: E402
-from nori.knowledge import Knowledge  # noqa: E402
-from nori.schedule import Event, Schedule, occurrences, parse_ics  # noqa: E402
-from nori.timers import TimerBook  # noqa: E402
-from nori.tools import build_registry, personal  # noqa: E402
-from nori.tools.base import Registry  # noqa: E402
-from nori.tools.office import Office, read_docx, read_xlsx  # noqa: E402
+from dronedesk.assistant import Assistant, State  # noqa: E402
+from dronedesk.commands.engine import Ask, Call, Engine, NoMatch, Reply  # noqa: E402
+from dronedesk.commands.when import parse_when  # noqa: E402
+from dronedesk.config import Settings  # noqa: E402
+from dronedesk.knowledge import Knowledge  # noqa: E402
+from dronedesk.schedule import Event, Schedule, occurrences, parse_ics  # noqa: E402
+from dronedesk.timers import TimerBook  # noqa: E402
+from dronedesk.tools import build_registry, personal  # noqa: E402
+from dronedesk.tools.base import Registry  # noqa: E402
+from dronedesk.tools.office import Office, read_docx, read_xlsx  # noqa: E402
 
 from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver  # noqa: E402
 
@@ -378,7 +378,7 @@ def test_an_ical_file_is_understood():
 
 
 def test_a_calendar_that_cannot_be_read_does_not_stop_the_others(tmp_path):
-    from nori.schedule import load_ics_sources
+    from dronedesk.schedule import load_ics_sources
 
     good = tmp_path / "a.ics"
     good.write_text(ICS, encoding="utf-8")
@@ -426,7 +426,7 @@ def test_adding_to_the_last_document_keeps_what_was_there(office):
 def test_a_paragraph_goes_before_the_page_settings_of_a_real_word_file(office, tmp_path):
     office.new_doc("Настоящий", "раз")
     path = office.folder / "Настоящий.docx"
-    from nori.tools.office import _replace_part
+    from dronedesk.tools.office import _replace_part
 
     _replace_part(path, "word/document.xml", lambda x: x.replace("</w:body>", '<w:sectPr><w:pgSz w:w="1"/></w:sectPr></w:body>'))
     office.add_to_doc("два")
@@ -437,7 +437,7 @@ def test_a_paragraph_goes_before_the_page_settings_of_a_real_word_file(office, t
 
 def test_a_locked_file_is_said_not_crashed(office, monkeypatch):
     office.new_doc("Открытый")
-    import nori.tools.office as module
+    import dronedesk.tools.office as module
 
     def locked(*_a):
         raise PermissionError("in use")
@@ -621,7 +621,7 @@ def test_the_clipboard():
 # ------------------------------------------------- the bugs this round found
 
 def test_a_confirmation_nobody_answered_expires(world, monkeypatch):
-    from nori.tools import system
+    from dronedesk.tools import system
 
     assistant, *_rest, speaker, ui, clock = world
     calls = []
@@ -650,13 +650,13 @@ def test_no_to_a_question_cancels_it_instead_of_becoming_the_answer(world):
     ("да я вообще про другое говорил сейчас", False),
 ])
 def test_what_counts_as_a_yes(said, yes):
-    from nori.assistant import is_yes
+    from dronedesk.assistant import is_yes
 
     assert is_yes(said) is yes
 
 
 def test_da_net_does_not_shut_the_computer_down(world, monkeypatch):
-    from nori.tools import system
+    from dronedesk.tools import system
 
     assistant, *_rest, speaker, ui, clock = world
     calls = []
@@ -667,7 +667,7 @@ def test_da_net_does_not_shut_the_computer_down(world, monkeypatch):
 
 
 def test_a_question_does_not_survive_sleep(world, monkeypatch):
-    from nori.tools import system
+    from dronedesk.tools import system
 
     assistant, *_rest, _speaker, _ui, _clock = world
     calls = []
@@ -683,10 +683,11 @@ def test_a_question_does_not_survive_sleep(world, monkeypatch):
 
 def test_put_to_sleep_while_a_command_runs_she_stays_asleep(world):
     assistant, *_rest, speaker, ui, _clock = world
+    assistant._running_epoch = assistant._job_epoch  # the command this thread is handling
     assistant._set(State.EXECUTING)
     assistant.sleep()
     speaker.said.clear()
-    assistant._finish(__import__("nori.tools.base", fromlist=["Result"]).Result.fail("Не вышло."))
+    assistant._finish(__import__("dronedesk.tools.base", fromlist=["Result"]).Result.fail("Не вышло."))
     assert assistant.state is State.SLEEPING and speaker.said == []
     assert ("error", "Не вышло.") not in ui.bubbles  # cancelled by sleep: its result is not shown either
 
@@ -720,7 +721,7 @@ def test_a_compound_says_every_answer(world):
 
 
 def test_assistant_commands_never_join_a_compound(engine):
-    assert not isinstance(engine.match("что ты умеешь и открой ютуб"), __import__("nori.commands.engine", fromlist=["Compound"]).Compound)
+    assert not isinstance(engine.match("что ты умеешь и открой ютуб"), __import__("dronedesk.commands.engine", fromlist=["Compound"]).Compound)
 
 
 def test_a_sentence_about_locks_does_not_lock_the_computer(engine):
@@ -729,21 +730,21 @@ def test_a_sentence_about_locks_does_not_lock_the_computer(engine):
 
 
 def test_emoji_are_typed_as_two_units():
-    from nori.tools.winapi import utf16_units
+    from dronedesk.tools.winapi import utf16_units
 
     assert utf16_units("аб") == [0x430, 0x431]
     assert utf16_units("😀") == [0xD83D, 0xDE00]
 
 
 def test_settings_of_the_wrong_shape_are_kept_and_replaced(tmp_path, monkeypatch):
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     (tmp_path / "settings.json").write_text("[1, 2]", encoding="utf-8")
     assert Settings.load().wake.enabled is True
     assert any(p.name.startswith("settings.broken-") for p in tmp_path.iterdir())
 
 
 def test_an_alias_file_of_the_wrong_shape_is_kept(tmp_path):
-    from nori.memory import AliasStore
+    from dronedesk.memory import AliasStore
 
     path = tmp_path / "a.json"
     path.write_text(json.dumps([1, 2]), encoding="utf-8")

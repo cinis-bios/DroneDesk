@@ -45,7 +45,7 @@ commands are Russian phrases. The documentation in `docs/` also exists in Russia
 - **Safety:** dangerous commands (shutting down, sending a Telegram message, deleting notes) always ask for a spoken "yes" first,
   and the question expires.
 - **Name calibration** that learns how the recognizer writes a short drone name on your voice, a **battery saver**, a **quiet
-  mode** (answers only in the bubble), a **hearing check** mode and a **readiness report** (`python -m nori --check`).
+  mode** (answers only in the bubble), a **hearing check** mode and a **readiness report** (`python -m dronedesk --check`).
 - **Privacy:** audio is never saved, and what is said is not written to the log (only in the hearing-check mode, which is off by
   default).
 
@@ -63,8 +63,9 @@ untested.
 | Microphone and speakers | required |
 | Memory | 16 GB recommended. About 8 GB is enough with GigaAM and Piper; Qwen3-ASR needs about 3 GB, the optional XTTS-v2 voice about 3.5 GB more |
 | Disk | about 1 GB (GigaAM + Piper) to 6 GB (Qwen3-ASR + Piper); about 4 GB more for XTTS-v2 |
-| Processor | any modern x64 processor; no graphics card is used. Qwen3-ASR takes about 2 s per phrase on a laptop processor |
+| Processor | any modern x64 processor; a graphics card is not needed. Qwen3-ASR takes about 2 s per phrase on a laptop processor |
 | Optional | [Ollama](https://ollama.com/download) with `granite4.1:3b` (about 2.5 GB) for conversation |
+| NVIDIA card (optional, **not yet tested on a real card**) | from 4 GB of video memory the drones' voices run on it; from 8 GB conversation also uses `granite4.1:8b` (about 5.4 GB). `setup.bat` looks and asks before downloading; without a card nothing changes. Speech recognition stays on the processor |
 
 ## Installation
 
@@ -91,7 +92,7 @@ Optional parts:
   It needs a voice sample per character, which this repository does not contain (see below).
 - **Character artwork:** see [What is not included](#what-is-not-included).
 
-Check the installation at any time with `.venv\Scripts\python.exe -m nori --check` or in the tray menu, *Дополнительно →
+Check the installation at any time with `.venv\Scripts\python.exe -m dronedesk --check` or in the tray menu, *Ещё → Дополнительно →
 Проверка готовности*.
 
 ### What is not included
@@ -122,16 +123,16 @@ the tray. The first start shows an intro and a choice of drone; loading the mode
 
 ## Character system
 
-Each character (`nori/characters.py`) is a plain data record:
+Each character (`dronedesk/characters.py`) is a plain data record:
 
 | Part | What it holds |
 |---|---|
 | Wake names | the names it answers to, plus spellings that speech recognizers produce for short names (`weak` ones count only in front of a real command) |
 | Personality | traits and manner of speech, which are also given to the language model as a persona |
-| Lines | short original lines for greeting, listening, failure, sleep, timers, battery, quiet mode and easter eggs (`nori/eggs.py`) |
-| Motion | blinking, breathing, glances, hops, an idle "act" and expression changes; `nori/ui/avatar.py` plays them |
+| Lines | short original lines for greeting, listening, failure, sleep, timers, battery, quiet mode and easter eggs (`dronedesk/eggs.py`) |
+| Motion | blinking, breathing, glances, hops, an idle "act" and expression changes; `dronedesk/ui/avatar.py` plays them |
 | Voice | an optional RVC model and an optional XTTS-v2 voice sample |
-| Avatar | a layered PNGTuber model imported from a `.pngRemix` file (`nori/avatar/`); a built-in drawn portrait if none is imported |
+| Avatar | a layered PNGTuber model imported from a `.pngRemix` file (`dronedesk/avatar/`); a built-in drawn portrait if none is imported |
 
 The lines are original text written for this project in each character's manner; they are not quotes from the series. A sixth
 character (Nori) is defined but cannot be selected until her artwork exists.
@@ -170,23 +171,25 @@ microphone → noise gate → phrase cutter ─→ Qwen3-ASR (or GigaAM) ─→ 
 
 - **Everything runs on your computer.** The speech models, the voice, and Ollama on `127.0.0.1`. No audio leaves the machine and
   none is saved.
-- **The command engine decides first.** `nori/commands/` turns Russian phrases into tool calls with rules; the language model is
+- **The command engine decides first.** `dronedesk/commands/` turns Russian phrases into tool calls with rules; the language model is
   asked only about what the rules do not understand.
 - **The model never executes anything.** It can only name a tool from a short list, the assistant validates the parameters like
   any other call, and the model may not open the browser unless the user asked for it. Dangerous tools are not on its list.
 - **Memory is plain files** in `%APPDATA%\NORI2`: `settings.json`, `knowledge.json` (facts, tasks, notes), `chat.json` (last
   exchanges), `timers.json`, `schedule.json`. You can read, edit or delete them.
 - **Where the internet is used:** downloading models at setup; opening websites and Google pages in your browser; looking up the
-  first YouTube result for "play …"; and reading a calendar address only if you enter one in the settings.
+  first YouTube result for "play …"; looking up song lyrics at lrclib.net (title and artist only) while the player is on
+  screen: for your files, Yandex Music and Spotify, for browser videos only when you press "Find online", and once for the six
+  soundtrack songs that have words (Settings → Player → "Find lyrics online" switches it off); and reading a calendar address only if you enter one in the settings.
 
 ## Project structure
 
 ```
 DroneDesk/
 ├── README.md, LICENSE, THIRD_PARTY_NOTICES.md, CONTRIBUTING.md, SECURITY.md
-├── setup.bat, setup_voices.bat, run.bat, start_nori.pyw   installation and launch
+├── setup.bat, setup_voices.bat, run.bat, start_dronedesk.pyw   installation and launch
 ├── requirements.txt, requirements-xtts.txt, requirements-dev.txt
-├── nori/                      the Python package (its name is historical)
+├── dronedesk/                      the Python package
 │   ├── app.py                 Qt application, tray, windows
 │   ├── assistant.py           the state machine: waiting, listening, working, speaking, sleeping
 │   ├── commands/              Russian phrase → tool call (rules, no model)

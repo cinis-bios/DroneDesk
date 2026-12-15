@@ -2,7 +2,7 @@
 
 import pytest
 
-from nori.commands.engine import Ask, Call, Engine, NoMatch, Reply
+from dronedesk.commands.engine import Ask, Call, Engine, NoMatch, Reply
 
 from test_commands import FakeResolver
 

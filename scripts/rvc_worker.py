@@ -1,4 +1,4 @@
-"""The voice-conversion worker. Started by NORI with .venv-rvc's Python; never run by hand.
+"""The voice-conversion worker. Started by DroneDesk with .venv-rvc's Python; never run by hand.
 
 Protocol on stdin/stdout (binary, little-endian):
   worker -> client, once the model is loaded:   b"RDY1"
@@ -26,7 +26,8 @@ def main() -> int:
     parser.add_argument("--folder", required=True)
     parser.add_argument("--pitch", type=int, default=3)
     parser.add_argument("--threads", type=int, default=6)
-    parser.add_argument("--root", required=True, help="the NORI project folder (for imports)")
+    parser.add_argument("--device", default="auto", choices=("auto", "cpu", "cuda"))
+    parser.add_argument("--root", required=True, help="the DroneDesk project folder (for imports)")
     args = parser.parse_args()
 
     proto_out = os.fdopen(os.dup(1), "wb", buffering=0)
@@ -36,11 +37,27 @@ def main() -> int:
 
     import numpy as np
 
-    from nori.speech.rvc_engine import RvcEngine
+    from dronedesk.speech.rvc_engine import RvcEngine
+
+    device, folder, pitch = args.device, args.folder, args.pitch
+
+    def build(folder: str, pitch: int):
+        """An engine on the chosen device; a card that fails (full, old driver) means the processor from then on."""
+        nonlocal device
+        while True:
+            try:
+                built = RvcEngine(folder, pitch=pitch, threads=args.threads, device=device)
+                built.convert(np.zeros(8000, np.float32) + 1e-4, 16000, OUT_RATE)  # first call is the slow one
+                print(f"voice model on {built.device}", file=sys.stderr, flush=True)
+                return built
+            except Exception:  # noqa: BLE001
+                if device == "cpu":
+                    raise
+                traceback.print_exc()
+                device = "cpu"
 
     try:
-        engine = RvcEngine(args.folder, pitch=args.pitch, threads=args.threads)
-        engine.convert(np.zeros(8000, np.float32) + 1e-4, 16000, OUT_RATE)  # first call is the slow one
+        engine = build(folder, pitch)
     except Exception:  # noqa: BLE001
         traceback.print_exc()
         return 2
@@ -49,16 +66,14 @@ def main() -> int:
     while True:
         header = proto_in.read(12)
         if len(header) < 12:
-            return 0  # NORI closed the pipe: quit
+            return 0  # DroneDesk closed the pipe: quit
         magic, rate, count = struct.unpack("<4sII", header)
         if magic == b"MDL1":
             raw = proto_in.read(count) if count <= 4096 else b""
             try:
-                from nori.speech.rvc_engine import RvcEngine as Engine
-
-                fresh = Engine(raw.decode("utf-8"), pitch=rate - PITCH_BIAS, threads=args.threads)  # the old one serves until now
-                fresh.convert(np.zeros(8000, np.float32) + 1e-4, 16000, OUT_RATE)
-                engine = fresh
+                wanted, semitones = raw.decode("utf-8"), rate - PITCH_BIAS
+                engine = build(wanted, semitones)  # the old one serves until now
+                folder, pitch = wanted, semitones
                 proto_out.write(b"RDY1")
             except Exception as error:  # noqa: BLE001
                 traceback.print_exc()
@@ -71,7 +86,15 @@ def main() -> int:
         raw = proto_in.read(count * 4)
         try:
             audio = np.frombuffer(raw, np.float32)
-            out = engine.convert(audio, rate, OUT_RATE)
+            try:
+                out = engine.convert(audio, rate, OUT_RATE)
+            except RuntimeError:  # the card ran out in the middle of her work
+                if device == "cpu":
+                    raise
+                traceback.print_exc()
+                device = "cpu"
+                engine = build(folder, pitch)
+                out = engine.convert(audio, rate, OUT_RATE)
             proto_out.write(b"OK01" + struct.pack("<I", len(out)) + out.astype(np.float32).tobytes())
         except Exception as error:  # noqa: BLE001
             traceback.print_exc()

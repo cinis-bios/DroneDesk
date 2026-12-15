@@ -16,10 +16,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtGui import QGuiApplication  # noqa: E402
 
-from nori.avatar.importer import import_model, mini_profile  # noqa: E402
-from nori.avatar.remix import Model, RemixError  # noqa: E402
-from nori.avatar.rig import Rig  # noqa: E402
-from nori.config import data_dir  # noqa: E402
+from dronedesk.avatar.importer import import_model, mini_profile  # noqa: E402
+from dronedesk.avatar.remix import Model, RemixError  # noqa: E402
+from dronedesk.avatar.rig import Rig  # noqa: E402
+from dronedesk.config import data_dir  # noqa: E402
 
 # The artist allowed the use of these avatars on the condition that she is credited (Instagram, 2026-10-28).
 CREDIT = "Art: MegBanned (instagram.com/megbanned)"

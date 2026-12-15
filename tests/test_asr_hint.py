@@ -1,6 +1,6 @@
 """The vocabulary hint of Qwen3-ASR: it goes into the system message, and the model reading it back on noise is thrown away."""
 
-from nori.speech.qwen_asr import HINT, QwenAsr, reads_back_the_hint
+from dronedesk.speech.qwen_asr import HINT, QwenAsr, reads_back_the_hint
 
 
 def test_the_hint_read_back_is_recognised():

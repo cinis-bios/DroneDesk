@@ -31,7 +31,7 @@ GIGAAM_REPO = "istupakov/gigaam-multilingual-large-ctc-onnx"  # MIT; Russian + E
 GIGAAM_FILES = ("config.json", "multilingual_vocab.txt", "multilingual_large_ctc.int8.onnx", "multilingual_large_ctc.yaml")
 PIPER_BASE = "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/ru/ru_RU/dmitri/medium/"
 PIPER_FILES = ("ru_RU-dmitri-medium.onnx", "ru_RU-dmitri-medium.onnx.json")
-NORI1_PIPER = ROOT.parent / "nori" / "resources" / "piper"
+NORI1_PIPER = ROOT.parent / "_archive" / "nori" / "resources" / "piper"
 
 
 def fetch(url: str, target: Path) -> None:
@@ -60,7 +60,7 @@ def choose_recogniser(argv: list[str] | None = None) -> str:
 
 def install_qwen() -> None:
     folder = MODELS / "qwen3-asr-17"
-    from nori.speech import qwen_asr
+    from dronedesk.speech import qwen_asr
 
     if qwen_asr.available(folder):
         print("[есть] Распознавание речи: Qwen3-ASR-1.7B")
@@ -96,7 +96,7 @@ def install_voice() -> None:
             print(f"[есть] Голос: {name}")
         elif (NORI1_PIPER / name).is_file():
             shutil.copy2(NORI1_PIPER / name, target)
-            print(f"[копия] Голос: {name} - взят из старой NORI")
+            print(f"[копия] Голос: {name} - взят из старой NORI 1")
         else:
             size = "~63 МБ" if name.endswith(".onnx") else "<1 МБ"
             print(f"[загрузка] Голос: {name} ({size}) с huggingface.co/rhasspy/piper-voices ...")
@@ -114,7 +114,7 @@ def main(argv: list[str] | None = None) -> int:
         install_gigaam()
     install_voice()
     print("\nМодели речи установлены. Проверить готовность: run.bat, затем меню в трее → Дополнительно → Проверка готовности,"
-          "\nили: .venv\\Scripts\\python.exe -m nori --check")
+          "\nили: .venv\\Scripts\\python.exe -m dronedesk --check")
     return 0
 
 

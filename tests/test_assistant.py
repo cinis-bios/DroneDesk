@@ -6,12 +6,12 @@ hardware is exercised separately (scripts/smoke_real.py).
 
 import pytest
 
-from nori.ai import Proposal
-from nori.assistant import Assistant, State
-from nori.commands.engine import Engine, Target
-from nori.commands.names import candidates
-from nori.config import Settings
-from nori.tools.base import Param, Registry, Result, Risk, Tool
+from dronedesk.ai import Proposal
+from dronedesk.assistant import Assistant, State
+from dronedesk.commands.engine import Engine, Target
+from dronedesk.commands.names import candidates
+from dronedesk.config import Settings
+from dronedesk.tools.base import Param, Registry, Result, Risk, Tool
 
 
 class Clock:

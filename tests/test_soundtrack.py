@@ -7,9 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from nori.commands.engine import Call, Engine
-from nori.media import library
-from nori.tools import media as media_tools
+from PySide6.QtCore import Qt
+
+from dronedesk.commands.engine import Call, Engine
+from dronedesk.media import library
+from dronedesk.tools import media as media_tools
+from dronedesk.ui.player import NOW
 
 from test_commands import FakeResolver
 
@@ -102,7 +105,7 @@ def test_video_is_no_longer_a_view_of_the_player(engine):
                                      ("play the pilot", "включи пилот"), ("play the first album", "включи первый альбом"),
                                      ("play playlist road trip", "включи плейлист road trip")])
 def test_the_english_phrases(said, ru):
-    from nori.commands import english
+    from dronedesk.commands import english
 
     assert english.to_russian(said) == ru
 
@@ -151,7 +154,7 @@ def test_her_answers(ost, monkeypatch):
 
 
 def test_the_tools_are_registered_and_video_is_not_a_mode():
-    from nori.tools.base import Registry
+    from dronedesk.tools.base import Registry
 
     registry = Registry()
     media_tools.register(registry)
@@ -160,7 +163,7 @@ def test_the_tools_are_registered_and_video_is_not_a_mode():
 
 
 def test_english_answers():
-    from nori import i18n
+    from dronedesk import i18n
 
     i18n.set_language("en", "auto")
     assert i18n.localize("Включаю лучшие песни.") == "Playing the best songs."
@@ -173,8 +176,8 @@ def test_english_answers():
 def window(tmp_path, monkeypatch, ost):
     from PySide6.QtWidgets import QApplication, QWidget
 
-    from nori.config import MediaConfig
-    from nori.ui import player as ui
+    from dronedesk.config import MediaConfig
+    from dronedesk.ui import player as ui
 
     QApplication.instance() or QApplication([])
     monkeypatch.setattr(ui, "data_dir", lambda: tmp_path)
@@ -199,7 +202,7 @@ def window(tmp_path, monkeypatch, ost):
 def test_the_player_has_no_video_and_no_folder_pickers(window):
     from PySide6.QtWidgets import QMenu
 
-    from nori.ui import player as ui
+    from dronedesk.ui import player as ui
 
     assert "video" not in ui.MODES and window.mode == "mini" and window.prev_mode == "mini"
     for gone in ("b_video", "video_box", "video", "_pick_folder"):
@@ -211,7 +214,6 @@ def test_the_player_has_no_video_and_no_folder_pickers(window):
     try:
         QMenu.popup = lambda menu, *a: seen.append(menu)
         window._menu()
-        window._album_menu()
     finally:
         QMenu.popup = real
 
@@ -235,11 +237,17 @@ def test_the_player_plays_the_soundtrack_and_says_where_it_plays_from(window, os
     assert window.loads[-2].replace("/", "\\") == window.track.path
     assert window.badge.text() == "Саундтрек" and window.playlist.count() == 4
     assert "видео" not in window.playlist.item(0).text()
+    window.open_tab(1)  # the library: the user's own album only, the soundtrack is a surprise
+    assert [window.library_list.item(i).text() for i in range(window.library_list.count())] == ["Demo"]
+    window.open_tab(2)
+    assert [window.source_list.item(i).data(Qt.UserRole) for i in range(5)] == ["auto", "local", "yandex", "spotify", "browser"]
+    window.source_list.itemClicked.emit(window.source_list.item(1))
+    assert window.cfg.source == "local" and window.source_list.item(1).data(NOW) and not window.source_list.item(0).data(NOW)
     window.play_index(0)  # a song of the first album: its own cover, though the list is the whole soundtrack
     assert window.track.cover.endswith("cover.webp")
     window.save_state()
     window.album = window.track = None
     window._restore_state()
-    assert window.album is window.ost and window.track.title == "Zeta"  # the whole soundtrack comes back after a restart
+    assert window.album is own  # after a restart the soundtrack does not come back by itself
     window.play_album(own)
     assert window.badge.text() == "Мои файлы"

@@ -14,15 +14,15 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from nori.ai import LocalAI  # noqa: E402
-from nori.assistant import Assistant  # noqa: E402
-from nori.characters import BY_ID, ROSTER, find_character  # noqa: E402
-from nori.commands.engine import Engine  # noqa: E402
-from nori.config import AiConfig, Settings  # noqa: E402
-from nori.profiles import EMOTIONS, EVENTS, PROFILES  # noqa: E402
-from nori.reactions import MOOD_S, Reactions, classify, masculine  # noqa: E402
-from nori.tools.base import Param, Registry, Result, Tool  # noqa: E402
-from nori.voicelines import CATEGORIES, SLOTS, lines_for  # noqa: E402
+from dronedesk.ai import LocalAI  # noqa: E402
+from dronedesk.assistant import Assistant  # noqa: E402
+from dronedesk.characters import BY_ID, ROSTER, find_character  # noqa: E402
+from dronedesk.commands.engine import Engine  # noqa: E402
+from dronedesk.config import AiConfig, Settings  # noqa: E402
+from dronedesk.profiles import EMOTIONS, EVENTS, PROFILES  # noqa: E402
+from dronedesk.reactions import MOOD_S, Reactions, classify, masculine  # noqa: E402
+from dronedesk.tools.base import Param, Registry, Result, Tool  # noqa: E402
+from dronedesk.voicelines import CATEGORIES, SLOTS, lines_for  # noqa: E402
 
 from test_ai_memory import ask, sent  # noqa: E402,F401  (fixture)
 from test_avatar_desk import desk_avatar, grab, qt  # noqa: E402,F401  (fixtures)
@@ -236,7 +236,7 @@ def test_a_drone_without_a_library_keeps_the_plain_wording(world):
                                        ("расскажи что-нибудь интересное", "interesting"), ("пока", "farewell"),
                                        ("хорошо", None), ("как ты думаешь сколько звёзд на небе", None)])
 def test_social_phrases_are_recognised(text, kind):
-    from nori.commands.normalize import normalize
+    from dronedesk.commands.normalize import normalize
 
     assert classify(normalize(text)) == kind
 
@@ -308,11 +308,11 @@ def test_a_mood_fades_and_shows_in_eyes_pace_and_prompt():
 def test_her_mood_shows_in_the_avatars_own_eyes_and_fades(qt, desk_avatar, monkeypatch):
     """Offscreen render of a tiny PNGtuber whose "wide" eyes are red: the mood eyes appear, a missing set falls back to her
     usual eyes without an error, and after a few seconds the mood is gone."""
-    import nori.ui.avatar as avatar_module
+    import dronedesk.ui.avatar as avatar_module
 
     clock = [5000.0]
     monkeypatch.setattr(avatar_module, "_now", lambda: clock[0])
-    from nori.assistant import State
+    from dronedesk.assistant import State
 
     desk_avatar.set_animation("full")
     desk_avatar.set_state(State.WAITING)  # awake: asleep, her eyes stay closed and show no mood
@@ -350,7 +350,7 @@ def test_the_prompt_carries_her_profile_and_mood_for_any_model(sent, model, dron
     ai.persona = BY_ID[drone].persona()
     ai.character_id = drone
     ai.mood_note = "Твоё настроение сейчас: раздражена."
-    ask(ai, "как дела")
+    ask(ai, "что такое дерево")
     body = sent.bodies[-1]
     system, question = body["messages"][0]["content"], body["messages"][-1]["content"]
     assert body["model"] == model and body["think"] is False
@@ -380,7 +380,7 @@ def test_the_assistant_sets_her_delivery_before_she_speaks(world):
 
 
 def test_speaker_clamps_the_delivery():
-    from nori.speech.tts import Speaker, silence
+    from dronedesk.speech.tts import Speaker, silence
 
     speaker = Speaker.__new__(Speaker)
     speaker.set_delivery(3.0, 5.0)
@@ -389,7 +389,7 @@ def test_speaker_clamps_the_delivery():
 
 
 def test_a_prerendered_line_is_used_at_a_nearby_speed(tmp_path):
-    from nori.speech.xtts_client import XttsClient, line_key
+    from dronedesk.speech.xtts_client import XttsClient, line_key
 
     voice = tmp_path / "cyn"
     (voice / "lines").mkdir(parents=True)

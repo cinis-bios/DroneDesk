@@ -24,10 +24,10 @@ import numpy as np  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from nori.config import APP_DIR, MODELS_DIR, VoiceConfig  # noqa: E402
-from nori.speech.rvc_client import OUT_RATE, RvcClient  # noqa: E402
+from dronedesk.config import APP_DIR, MODELS_DIR, VoiceConfig  # noqa: E402
+from dronedesk.speech.rvc_client import OUT_RATE, RvcClient  # noqa: E402
 
-BASE = ROOT / "models" / "voices" / os.environ.get("NORI_CHAR", "uzi") / "lines_en"
+BASE = ROOT / "models" / "voices" / os.environ.get("DRONEDESK_CHAR", "uzi") / "lines_en"
 BATCH_MINUTES = 20
 
 
@@ -50,7 +50,7 @@ def pending() -> list[str]:
 
 
 def convert(keys: list[str]) -> int:
-    client = RvcClient(VoiceConfig().rvc_python, str(MODELS_DIR / "rvc" / "en" / os.environ.get("NORI_CHAR", "uzi")), str(APP_DIR), 0, 2, None)
+    client = RvcClient(VoiceConfig().rvc_python, str(MODELS_DIR / "rvc" / "en" / os.environ.get("DRONEDESK_CHAR", "uzi")), str(APP_DIR), 0, 2, None)
     client.start()
     made = 0
     try:

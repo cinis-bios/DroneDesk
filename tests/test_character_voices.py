@@ -7,11 +7,11 @@ import threading
 import numpy as np
 import pytest
 
-from nori.characters import BY_ID, ROSTER
-from nori.config import MODELS_DIR, VoiceConfig
-from nori.speech.rvc_client import PITCH_BIAS, RvcClient, RvcError
-from nori.speech.tts import Speaker, VoiceError, check_voice
-from nori.ui.placement import anchored
+from dronedesk.characters import BY_ID, ROSTER
+from dronedesk.config import MODELS_DIR, VoiceConfig
+from dronedesk.speech.rvc_client import PITCH_BIAS, RvcClient, RvcError
+from dronedesk.speech.tts import Speaker, VoiceError, check_voice
+from dronedesk.ui.placement import anchored
 
 # ------------------------------------------------------------------ who has which voice
 
@@ -242,17 +242,18 @@ def test_swapping_through_all_the_drones_keeps_the_desk_in_place(tmp_path):
     from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QApplication
 
-    from nori.app import NoriApp as App
-    from nori.config import data_dir
-    from nori.ui.avatar import Avatar
+    from dronedesk.app import DroneDeskApp as App
+    from dronedesk.config import data_dir
+    from dronedesk.ui.avatar import Avatar
 
     folders = [data_dir() / "avatar" / c.avatar for c in ROSTER if c.avatar]
     if not all((f / "avatar.json").is_file() for f in folders):
         pytest.skip("the characters are not imported on this machine")
     QApplication.instance() or QApplication([])
     avatar = Avatar(150, "off", None)
-    saved = types.SimpleNamespace(ui=types.SimpleNamespace(x=None, y=None), save=lambda: None)
-    fake = types.SimpleNamespace(avatar=avatar, settings=saved)
+    saved = types.SimpleNamespace(ui=types.SimpleNamespace(x=None, y=None, corner=""), save=lambda: None)
+    fake = types.SimpleNamespace(avatar=avatar, settings=saved, _edges=App._edges)
+    fake._ground = types.MethodType(App._ground, fake)
     avatar.load_avatar(folders[0])
     middle = QApplication.primaryScreen().availableGeometry().center()  # the offscreen screen is small
     avatar.move(middle.x() - 100, middle.y() - 60)

@@ -10,11 +10,11 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from nori import selfcheck  # noqa: E402
-from nori.characters import BY_ID  # noqa: E402
-from nori.config import Settings, repair_paths  # noqa: E402
-from nori.power import Power  # noqa: E402
-from nori.selfcheck import FAIL, OK, WARN, run_checks  # noqa: E402
+from dronedesk import selfcheck  # noqa: E402
+from dronedesk.characters import BY_ID  # noqa: E402
+from dronedesk.config import Settings, repair_paths  # noqa: E402
+from dronedesk.power import Power  # noqa: E402
+from dronedesk.selfcheck import FAIL, OK, WARN, run_checks  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -100,8 +100,8 @@ def test_an_autostart_entry_pointing_elsewhere_is_noticed():
     assert "Автозапуск" not in by_name(checks_for(settings))  # not switched on: nothing to say
     settings.start_with_windows = True
     assert by_name(checks_for(settings, autostart=lambda: None))["Автозапуск"].status == WARN
-    assert by_name(checks_for(settings, autostart=lambda: '"C:\\old\\pythonw.exe" "C:\\old\\start_nori.pyw"'))["Автозапуск"].status == WARN
-    here = str(ROOT / "start_nori.pyw")
+    assert by_name(checks_for(settings, autostart=lambda: '"C:\\old\\pythonw.exe" "C:\\old\\start_dronedesk.pyw"'))["Автозапуск"].status == WARN
+    here = str(ROOT / "start_dronedesk.pyw")
     assert by_name(checks_for(settings, autostart=lambda: f'"pythonw.exe" "{here}"'))["Автозапуск"].status == OK
 
 
@@ -139,7 +139,7 @@ def test_the_console_check_exits_nonzero_only_on_an_error(monkeypatch, capsys):
 def test_the_window_shows_every_check_and_copies_the_same_report(monkeypatch):
     from PySide6.QtWidgets import QApplication
 
-    from nori.ui.selfcheck_dialog import SelfCheckDialog
+    from dronedesk.ui.selfcheck_dialog import SelfCheckDialog
 
     checks = [selfcheck.Check("Голос", OK, "Piper"), selfcheck.Check("Микрофон", FAIL, "нет", "Подключите микрофон")]
     dialog = SelfCheckDialog(lambda: checks)
@@ -185,7 +185,7 @@ def test_nothing_is_invented_when_the_model_is_nowhere(tmp_path):
 
 
 def test_loading_repairs_a_moved_install(tmp_path, monkeypatch):
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     settings = Settings()
     settings.voice.model_path = str(tmp_path / "gone" / "v.onnx")
     (tmp_path / "settings.json").write_text(json.dumps(__import__("dataclasses").asdict(settings)), encoding="utf-8")
@@ -196,9 +196,9 @@ def test_loading_repairs_a_moved_install(tmp_path, monkeypatch):
 
 
 def test_a_first_run_takes_the_recogniser_that_is_installed(tmp_path, monkeypatch):
-    from nori.speech import qwen_asr
+    from dronedesk.speech import qwen_asr
 
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     monkeypatch.setattr(qwen_asr, "available", lambda folder: True)
     first = Settings.load()
     assert first.stt.backend == "qwen" and first.stt.qwen_language == "Russian"
@@ -208,9 +208,9 @@ def test_a_first_run_takes_the_recogniser_that_is_installed(tmp_path, monkeypatc
 
 
 def test_an_existing_settings_file_keeps_its_recogniser(tmp_path, monkeypatch):
-    from nori.speech import qwen_asr
+    from dronedesk.speech import qwen_asr
 
-    monkeypatch.setenv("NORI_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     (tmp_path / "settings.json").write_text(json.dumps({"stt": {"backend": "gigaam"}}), encoding="utf-8")
     monkeypatch.setattr(qwen_asr, "available", lambda folder: True)
     assert Settings.load().stt.backend == "gigaam"
@@ -227,7 +227,7 @@ def setup_models():
 
 
 def test_setup_fetches_every_file_the_recogniser_needs(setup_models):
-    from nori.speech import qwen_asr
+    from dronedesk.speech import qwen_asr
 
     assert set(qwen_asr.FILES) <= set(setup_models.QWEN_FILES)  # what available() checks for is what is downloaded
     assert not any(name.endswith(".onnx") and ".int4." not in name for name in setup_models.QWEN_FILES)  # no FP32 copies

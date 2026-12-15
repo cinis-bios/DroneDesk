@@ -11,11 +11,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nori.catalog import Catalog  # noqa: E402
-from nori.commands.engine import Ask, Call, Engine, NoMatch, Reply  # noqa: E402
-from nori.config import data_dir  # noqa: E402
-from nori.memory import AliasStore  # noqa: E402
-from nori.tools import yandex_music  # noqa: E402
+from dronedesk.catalog import Catalog  # noqa: E402
+from dronedesk.commands.engine import Ask, Call, Engine, NoMatch, Reply  # noqa: E402
+from dronedesk.config import data_dir  # noqa: E402
+from dronedesk.memory import AliasStore  # noqa: E402
+from dronedesk.tools import yandex_music  # noqa: E402
 
 CASES = """
 # --- opening sites and programs
@@ -161,7 +161,7 @@ CASES = """
 
 def main() -> int:
     d = data_dir()
-    catalog = Catalog(AliasStore(d / "aliases.json"), d / "apps-cache.json", Path.home() / "Pictures" / "NORI")
+    catalog = Catalog(AliasStore(d / "aliases.json"), d / "apps-cache.json", Path.home() / "Pictures" / "DroneDesk")
     catalog.refresh_apps()
     engine = Engine(catalog, music="yandex" if yandex_music.installed() else "youtube")
     rows, failures = [], 0

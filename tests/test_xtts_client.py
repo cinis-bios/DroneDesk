@@ -13,9 +13,9 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from nori.config import VoiceConfig  # noqa: E402
-from nori.speech.tts import Speaker, VoiceError, check_voice  # noqa: E402
-from nori.speech.xtts_client import MAX_CHARS, XttsClient, XttsError, line_key, speakable, split_for_voice  # noqa: E402
+from dronedesk.config import VoiceConfig  # noqa: E402
+from dronedesk.speech.tts import Speaker, VoiceError, check_voice  # noqa: E402
+from dronedesk.speech.xtts_client import MAX_CHARS, XttsClient, XttsError, line_key, speakable, split_for_voice  # noqa: E402
 
 WORKER = textwrap.dedent('''
     import os, struct, sys, threading, time, queue
@@ -343,14 +343,14 @@ def test_the_protocol_frames_match_the_real_worker():
 def _voice_threads():
     import threading
 
-    return sum(1 for t in threading.enumerate() if t.name == "nori-tts" and t.is_alive())
+    return sum(1 for t in threading.enumerate() if t.name == "dronedesk-tts" and t.is_alive())
 
 
 def test_a_device_that_stops_taking_sound_does_not_leave_her_speaking_for_ever(tmp_path, monkeypatch):
     """Headphones pulled out: nothing takes the audio any more. She must not stay "speaking" (and so deaf) for ever."""
     import time
 
-    from nori.speech import tts
+    from dronedesk.speech import tts
 
     monkeypatch.setattr(tts, "DRAIN_STALL_S", 0.1)
     before = _voice_threads()

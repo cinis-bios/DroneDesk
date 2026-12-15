@@ -4,7 +4,7 @@ Real cases (journal 2026-10-28): she said "Не нашла ..." and the words th
 and processed after it as a second command; after a click she asked what help was needed and went back to waiting.
 """
 
-from nori.assistant import State
+from dronedesk.assistant import State
 
 from test_assistant import world  # noqa: F401  (fixture)
 

@@ -5,11 +5,11 @@ import threading
 
 import pytest
 
-from nori import i18n
-from nori.commands.engine import Call, Engine
-from nori.media.library import Album, Track
-from nori.tools import media
-from nori.tools.base import Registry
+from dronedesk import i18n
+from dronedesk.commands.engine import Call, Engine
+from dronedesk.media.library import Album, Track
+from dronedesk.tools import media
+from dronedesk.tools.base import Registry
 from test_commands import FakeResolver
 
 

@@ -1,11 +1,11 @@
-"""Audio -> speech detector -> GigaAM -> NORI's decision, for phrases said in Russian, English or both.
+"""Audio -> speech detector -> GigaAM -> DroneDesk's decision, for phrases said in Russian, English or both.
 
     .venv\\Scripts\\python.exe scripts\\audio_check.py
 
 The same path as a live microphone (100 ms blocks through the same Endpointer and NoiseGate, then the
 real GigaAM, assistant and program list). The speech is synthetic (Piper voices); nothing is played or
 recorded. Actions are recorded, never executed. For each phrase it prints what was heard, how long the
-recognition took after the speaker stopped, and what NORI would do.
+recognition took after the speaker stopped, and what DroneDesk would do.
 """
 
 import sys
@@ -18,18 +18,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from piper import PiperVoice, SynthesisConfig  # noqa: E402
 
-from nori.assistant import Assistant, State  # noqa: E402
-from nori.catalog import Catalog  # noqa: E402
-from nori.commands.engine import Engine  # noqa: E402
-from nori.config import Settings, data_dir  # noqa: E402
-from nori.entities import EntityStore  # noqa: E402
-from nori.latinize import Latinizer  # noqa: E402
-from nori.memory import AliasStore  # noqa: E402
-from nori.speech.stt import BLOCK, RATE, Endpointer, Listener, NoiseGate  # noqa: E402
-from nori.tools import build_registry, yandex_music  # noqa: E402
-from nori.tools.base import Result  # noqa: E402
+from dronedesk.assistant import Assistant, State  # noqa: E402
+from dronedesk.catalog import Catalog  # noqa: E402
+from dronedesk.commands.engine import Engine  # noqa: E402
+from dronedesk.config import Settings, data_dir  # noqa: E402
+from dronedesk.entities import EntityStore  # noqa: E402
+from dronedesk.latinize import Latinizer  # noqa: E402
+from dronedesk.memory import AliasStore  # noqa: E402
+from dronedesk.speech.stt import BLOCK, RATE, Endpointer, Listener, NoiseGate  # noqa: E402
+from dronedesk.tools import build_registry, yandex_music  # noqa: E402
+from dronedesk.tools.base import Result  # noqa: E402
 
-# spoken as (russian part, english part), what NORI should do
+# spoken as (russian part, english part), what DroneDesk should do
 CASES = [
     ("нори открой", "discord", "apps.open"), ("нори открой ютуб", None, "web.open"),
     ("нори поставь на паузу", None, "media.pause"), ("нори убавь громкость", None, "volume.change"),
@@ -78,10 +78,10 @@ class Ui:
 def main() -> None:
     settings = Settings.load()
     d = data_dir()
-    catalog = Catalog(AliasStore(d / "aliases.json"), d / "apps-cache.json", Path.home() / "Pictures" / "NORI")
+    catalog = Catalog(AliasStore(d / "aliases.json"), d / "apps-cache.json", Path.home() / "Pictures" / "DroneDesk")
     catalog.refresh_apps()
     engine = Engine(catalog, music="yandex" if yandex_music.installed() else "youtube")
-    registry = build_registry(AliasStore(d / "aliases.json"), Path.home() / "Pictures" / "NORI")
+    registry = build_registry(AliasStore(d / "aliases.json"), Path.home() / "Pictures" / "DroneDesk")
     entities = None if "--no-entities" in sys.argv else EntityStore(None)  # the built-in names only: the user's file is not read
     engine.entities = entities
     ran: list[str] = []
@@ -95,7 +95,7 @@ def main() -> None:
     listener.load_models()
     readers = {"gigaam": listener._read}
     if "--qwen" in sys.argv:  # Qwen3-ASR-1.7B alone (models/qwen3-asr-17); add --only-qwen to skip GigaAM
-        from nori.speech.qwen_asr import QwenAsr
+        from dronedesk.speech.qwen_asr import QwenAsr
 
         t0 = time.perf_counter()
         qwen = QwenAsr(settings.stt.qwen_model_path, language=next((a.split("=")[1] for a in sys.argv if a.startswith("--lang=")), ""))
@@ -122,7 +122,7 @@ def main() -> None:
         whisper_read(np.zeros(16000, np.int16).tobytes())
         readers = {f"whisper-{device}": whisper_read} if "--only-ov" in sys.argv else {**readers, f"whisper-{device}": whisper_read}
     ru = PiperVoice.load(settings.voice.model_path)
-    en = PiperVoice.load(str(ROOT.parent / "nori" / "resources" / "piper" / "en_US-amy-low.onnx"))
+    en = PiperVoice.load(str(ROOT.parent / "_archive" / "nori" / "resources" / "piper" / "en_US-amy-low.onnx"))
     rng = np.random.default_rng(7)
     right = {name: 0 for name in readers}
     total_time = {name: 0.0 for name in readers}

@@ -10,13 +10,13 @@ import re
 
 import pytest
 
-from nori import i18n
-from nori.characters import BY_ID
-from nori.commands.engine import Engine, NoMatch
-from nori.config import Settings
-from nori.hidden import CHAINS_EN, Hidden, Usage
-from nori.reactions import Reactions
-from nori.voicelines import CATEGORIES, lines_for
+from dronedesk import i18n
+from dronedesk.characters import BY_ID
+from dronedesk.commands.engine import Engine, NoMatch
+from dronedesk.config import Settings
+from dronedesk.hidden import CHAINS_EN, Hidden, Usage
+from dronedesk.reactions import Reactions
+from dronedesk.voicelines import CATEGORIES, lines_for
 
 from test_assistant import Clock
 from test_english import CYRILLIC, SHOW_QUOTES, Resolver, en, english_world, settle  # noqa: F401 (fixtures)
@@ -137,7 +137,7 @@ def test_every_trigger_gets_her_answer(drone):
 
 def test_apostrophes_and_politeness_do_not_hide_a_phrase():
     h, *_ = director("uzi")
-    from nori.commands.normalize import normalize
+    from dronedesk.commands.normalize import normalize
 
     assert h.answer(normalize("Hey, what's your plan?")).text in lines_for("uzi", "en")["topic@plan"]
     assert h.answer(normalize("So, tell me about Thad.")).text in lines_for("uzi", "en")["about@thad"]
@@ -275,7 +275,7 @@ def test_russian_phrases_do_not_trigger_in_english_and_back():
 
 @pytest.mark.parametrize("drone", DRONES)
 def test_every_hidden_phrase_through_the_assistant(drone):
-    from nori.assistant import Assistant
+    from dronedesk.assistant import Assistant
     from test_assistant import FakeAI, FakeListener, FakeSpeaker, FakeUi
     from test_english import NOW, russian_tools
 

@@ -28,5 +28,7 @@ if exist ".venv-rvc\Scripts\python.exe" (
     echo Нет .venv-rvc: положите образец голоса, 20-30 секунд чистой речи, в models\voices\ИМЯ_ДРОНА\ref.wav
 )
 echo.
+".venv\Scripts\python.exe" scripts\setup_hardware.py
+echo.
 echo Готово. Трей: Дополнительно, Голос, XTTS-v2.
 pause

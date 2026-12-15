@@ -1,4 +1,4 @@
-"""Which tone each of V's own English lines is voiced in (same interface as uzi_tone_layout.py, used via NORI_CHAR=v).
+"""Which tone each of V's own English lines is voiced in (same interface as uzi_tone_layout.py, used via DRONEDESK_CHAR=v).
 Four tones, each a reference clip cut from V's real English dub (voice-data/v_en/refs, made by v_tone_pick.py from the clip's
 measured speed / pitch range / loudness) plus exaggeration / cfg / temperature. The groups follow Uzi's layout (the same
 situations); V's own: a menacing joke she is in on is dry (suhaya) or brisk (bodraya), what she hides for N is the wide soft tone
@@ -32,7 +32,7 @@ GROUP_TONE.update({"about@solver": GORYACHAYA, "about@cyn": GORYACHAYA})
 
 
 def tone_of_text() -> dict[str, str]:
-    from nori.voicelines import lines_for
+    from dronedesk.voicelines import lines_for
     return {t: GROUP_TONE[g] for g, texts in lines_for("v", "en").items() for t in texts}
 
 
@@ -49,7 +49,7 @@ def tone_of_filled() -> dict[str, str]:
 
 
 def check() -> dict[str, int]:
-    from nori.voicelines import lines_for
+    from dronedesk.voicelines import lines_for
     groups = set(lines_for("v", "en"))
     missing = groups - set(GROUP_TONE)
     assert not missing, f"no tone for: {sorted(missing)}"

@@ -32,7 +32,7 @@ voice-cache*/
 
 # The soundtrack inside the program: the songs and covers are your own copy, put there by scripts/import_ost.py.
 # Only the list (ost.json) is in the repository; the music is not redistributable (see THIRD_PARTY_NOTICES.md).
-/nori/media/ost/*/
+/dronedesk/media/ost/*/
 
 # The user's own data: DroneDesk keeps it in %APPDATA%\NORI2, never in the project. Excluded in case it is ever copied here.
 NORI2/

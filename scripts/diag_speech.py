@@ -12,8 +12,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from nori.config import Settings  # noqa: E402
-from nori.speech.stt import BLOCK, RATE  # noqa: E402
+from dronedesk.config import Settings  # noqa: E402
+from dronedesk.speech.stt import BLOCK, RATE  # noqa: E402
 
 
 def mic(seconds: float) -> None:
@@ -25,7 +25,7 @@ def mic(seconds: float) -> None:
     print(f"выбрано в настройках: {settings.stt.input_device or '(устройство по умолчанию)'}")
     print(f"фактически используется: [{default}] {info['name']}")
     print(f"родная частота: {info['default_samplerate']:.0f} Гц, каналов: {info['max_input_channels']}; "
-          f"NORI открывает поток: {RATE} Гц, 16 бит, моно, блок {BLOCK} ({BLOCK * 1000 // RATE} мс)")
+          f"DroneDesk открывает поток: {RATE} Гц, 16 бит, моно, блок {BLOCK} ({BLOCK * 1000 // RATE} мс)")
     levels, peaks, clipped = [], 0.0, 0
     with sd.InputStream(samplerate=RATE, channels=1, dtype="int16", blocksize=BLOCK) as stream:
         for _ in range(int(seconds * RATE / BLOCK)):
@@ -40,7 +40,7 @@ def mic(seconds: float) -> None:
     gate = (100 - settings.stt.sensitivity) / 100 * 0.04
     print(f"за {seconds:.0f} с: RMS медиана {np.median(arr):.4f}, 95-й процентиль {np.percentile(arr, 95):.4f}, "
           f"пик {peaks:.3f}, отсчётов на пределе {clipped}")
-    print(f"порог шумоподавителя NORI при чувствительности {settings.stt.sensitivity}: {gate:.4f} "
+    print(f"порог шумоподавителя DroneDesk при чувствительности {settings.stt.sensitivity}: {gate:.4f} "
           f"({'шум комнаты ВЫШЕ порога: шумоподавитель его не режет' if np.median(arr) > gate else 'комната ниже порога: тишина режется'})")
 
 

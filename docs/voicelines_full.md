@@ -1,6 +1,6 @@
 # Новые реплики дронов
 
-Библиотека `nori/voicelines/` (+ `work.py`). `{label}` — что открывается, `{where}` — « на YouTube» или пусто.
+Библиотека `dronedesk/voicelines/` (+ `work.py`). `{label}` — что открывается, `{where}` — « на YouTube» или пусто.
 Всего: 1362 реплик.
 
 

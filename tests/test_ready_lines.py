@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from nori import i18n
-from nori.speech import tts
-from nori.speech.tts import RVC_RATE, Speaker, en_line_key, ready_line, ru_line_key
+from dronedesk import i18n
+from dronedesk.speech import tts
+from dronedesk.speech.tts import RVC_RATE, Speaker, en_line_key, ready_line, ru_line_key
 
 
 def _write(folder, text, seconds=0.5, rate=RVC_RATE):
@@ -76,7 +76,7 @@ def test_without_rvc_or_folder_piper_says_it_all(tmp_path):
 
 def test_folder_follows_the_language(tmp_path, monkeypatch):
     (tmp_path / "voices" / "uzi" / "lines_en").mkdir(parents=True)
-    monkeypatch.setattr("nori.config.MODELS_DIR", tmp_path)
+    monkeypatch.setattr("dronedesk.config.MODELS_DIR", tmp_path)
     speaker = Speaker.__new__(Speaker)
     speaker._xtts_voice = None
     speaker._active_dir = str(tmp_path / "rvc" / "en" / "uzi")

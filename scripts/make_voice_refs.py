@@ -30,9 +30,9 @@ TEXT = ("Съешь же ещё этих мягких французских б�
 def main(argv: list[str]) -> int:
     from piper import PiperVoice
 
-    from nori.characters import BY_ID, ROSTER
-    from nori.config import MODELS_DIR, Settings
-    from nori.speech.rvc_client import OUT_RATE, RvcClient
+    from dronedesk.characters import BY_ID, ROSTER
+    from dronedesk.config import MODELS_DIR, Settings
+    from dronedesk.speech.rvc_client import OUT_RATE, RvcClient
 
     settings = Settings()
     voice = PiperVoice.load(settings.voice.model_path)

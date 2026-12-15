@@ -1,10 +1,10 @@
-"""NORI must not take her own voice for a command ("какую папку мне открыть?" -> "открыть").
+"""DroneDesk must not take her own voice for a command ("какую папку мне открыть?" -> "открыть").
 
 MOCKED speaker/microphone as in test_assistant.py.
 """
 
-from nori.assistant import State
-from nori.speech.stt import DeafSwitch
+from dronedesk.assistant import State
+from dronedesk.speech.stt import DeafSwitch
 
 from test_assistant import world  # noqa: F401  (fixture)
 

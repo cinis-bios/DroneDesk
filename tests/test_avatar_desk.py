@@ -16,12 +16,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtGui import QColor, QImage  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-import nori.ui.avatar as module  # noqa: E402
-from nori.assistant import State  # noqa: E402
-from nori.avatar.rig import Rig  # noqa: E402
-from nori.characters import ROSTER  # noqa: E402
-from nori.config import data_dir  # noqa: E402
-from nori.ui.avatar import Avatar  # noqa: E402
+import dronedesk.ui.avatar as module  # noqa: E402
+from dronedesk.assistant import State  # noqa: E402
+from dronedesk.avatar.rig import Rig  # noqa: E402
+from dronedesk.characters import ROSTER  # noqa: E402
+from dronedesk.config import data_dir  # noqa: E402
+from dronedesk.ui.avatar import Avatar  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -188,7 +188,7 @@ def test_no_drone_is_cut_off_by_the_window_in_any_state(qt, monkeypatch, mode):
 def test_no_short_move_cuts_a_drone_off_even_over_music(qt, monkeypatch):
     """Every installed drone, every move of the state machine (ui/animation.py), played over the sway of the music (the
     widest she ever moves): nothing touches the edge of the window and no gap opens above the desk."""
-    from nori.ui.animation import CLIPS
+    from dronedesk.ui.animation import CLIPS
 
     drones = installed_drones()
     if not drones:

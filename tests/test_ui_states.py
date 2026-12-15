@@ -5,9 +5,9 @@ MOCKED speaker/microphone/LLM, as in test_assistant.py.
 
 import pytest
 
-from nori.ai import CLARIFY, Proposal, is_leak
-from nori.assistant import State
-from nori.ui.uistate import UiState, asleep, to_ui
+from dronedesk.ai import CLARIFY, Proposal, is_leak
+from dronedesk.assistant import State
+from dronedesk.ui.uistate import UiState, asleep, to_ui
 
 from test_assistant import world  # noqa: F401  (fixture)
 

@@ -1,4 +1,4 @@
-"""The animation state machine (nori/ui/animation.py) and what the avatar does with it.
+"""The animation state machine (dronedesk/ui/animation.py) and what the avatar does with it.
 
 The machine has no Qt in it, so its rules are tested with a clock that is moved by hand. The avatar tests check the
 wiring only: numbers, not looks. How it looks on the desktop is checked on the live window, not here.
@@ -6,10 +6,10 @@ wiring only: numbers, not looks. How it looks on the desktop is checked on the l
 
 import pytest
 
-from nori.assistant import State
-from nori.ui import avatar as avatar_module
-from nori.ui.animation import BLEND_S, CLIPS, MUSIC_PAUSED_S, POSES, Anim, Animator, clip_of, pose_for, smooth
-from nori.ui.avatar import Avatar
+from dronedesk.assistant import State
+from dronedesk.ui import avatar as avatar_module
+from dronedesk.ui.animation import BLEND_S, CLIPS, MUSIC_PAUSED_S, POSES, Anim, Animator, clip_of, pose_for, smooth
+from dronedesk.ui.avatar import Avatar
 
 
 class Clock:
@@ -213,8 +213,8 @@ def test_asleep_stays_cheap(avatar):
 # ------------------------------------------------------------------ 14.11.2026: dance, squash and stretch, particles
 
 def test_every_drone_has_a_dance_and_the_common_idle_numbers_are_clips():
-    from nori.characters import ROSTER
-    from nori.ui.animation import COMMON_ACTS, DANCES
+    from dronedesk.characters import ROSTER
+    from dronedesk.ui.animation import COMMON_ACTS, DANCES
 
     assert all(c.motion.dance in DANCES for c in ROSTER)
     assert len({c.motion.dance for c in ROSTER if c.selectable}) >= 4  # they do not all move alike
@@ -222,7 +222,7 @@ def test_every_drone_has_a_dance_and_the_common_idle_numbers_are_clips():
 
 
 def test_she_keeps_her_own_beat_when_none_is_heard_and_takes_a_heard_one_at_once(avatar):
-    from nori.ui.animation import BEAT_QUIET_S, GROOVE_PERIOD_S
+    from dronedesk.ui.animation import BEAT_QUIET_S, GROOVE_PERIOD_S
 
     avatar.set_music(True, 0.0)  # an external player: its sound is never captured
     assert avatar._beats == 0
@@ -264,7 +264,7 @@ def test_the_dance_changes_side_on_the_beat_and_nothing_of_it_is_left_when_the_m
 
 
 def test_one_bar_in_four_she_listens_with_her_eyes_closed_and_every_few_bars_she_wiggles(avatar):
-    from nori.ui.animation import FLOURISH_BEATS
+    from dronedesk.ui.animation import FLOURISH_BEATS
 
     avatar.set_music(True, 0.0)
     avatar.clock.now += 1.0
@@ -280,7 +280,7 @@ def test_one_bar_in_four_she_listens_with_her_eyes_closed_and_every_few_bars_she
 
 
 def test_notes_rise_while_music_plays_and_a_z_while_she_sleeps_and_never_many(avatar):
-    from nori.ui.avatar import MAX_PARTICLES
+    from dronedesk.ui.avatar import MAX_PARTICLES
 
     avatar.set_music(True, 0.0)
     avatar.clock.now += 1.0
@@ -384,7 +384,7 @@ def parts_avatar(avatar, tmp_path):
 
 
 def test_a_model_with_a_tail_gets_room_under_the_desk_and_the_desk_stays_where_it_was(parts_avatar):
-    from nori.ui.avatar import BELOW_DESK, TAIL_SWING
+    from dronedesk.ui.avatar import BELOW_DESK, TAIL_SWING
 
     a = parts_avatar
     assert a.rig.below == 20  # the longer tail ends 20 canvas pixels under the picture
@@ -454,7 +454,7 @@ def test_the_head_nods_to_the_beat_tilts_to_listen_and_a_plain_model_has_no_head
 
 
 def test_only_the_watchful_one_follows_the_mouse_during_a_song(parts_avatar):
-    from nori.characters import ROSTER
+    from dronedesk.characters import ROSTER
 
     a = parts_avatar
     assert a._watches_cursor("idle") and a._watches_cursor("listening") and not a._watches_cursor("speaking")
@@ -472,7 +472,7 @@ def test_only_the_watchful_one_follows_the_mouse_during_a_song(parts_avatar):
 
 
 def test_with_the_tablet_out_her_eyes_are_on_it_not_wandering(parts_avatar):
-    from nori.ui.avatar import ARMS_RISE_S, EYES_DOWN
+    from dronedesk.ui.avatar import ARMS_RISE_S, EYES_DOWN
 
     a = parts_avatar
     assert a._eyes_on_work(0.0, None) == (0.0, 0.0)

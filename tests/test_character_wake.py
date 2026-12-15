@@ -7,7 +7,7 @@ command that runs) and the user can add their own forms per character in setting
 
 import pytest
 
-from nori.characters import BY_ID
+from dronedesk.characters import BY_ID
 from test_assistant import world  # noqa: F401  (fixture)
 
 

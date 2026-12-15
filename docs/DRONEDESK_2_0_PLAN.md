@@ -8,7 +8,7 @@
 
 ## Приёмка продолжения от Claude (10.11.2026)
 
-Проверен фактический репозиторий `Desktop/claude remotion/nori2`, ветка
+Проверен фактический репозиторий `Desktop/claude remotion/dronedesk`, ветка
 `feature/dronedesk-2-evolution`, исходный HEAD `9293545`. Папка текущего чата исходников не содержала.
 До изменений уже были правки `commands/engine.py`, `i18n_en.py`, `media/library.py`, `tools/media.py`,
 `tests/test_media_player.py` (111 добавленных строк) и непрослеживаемая папка `docs/from_downloads_copy/`.
@@ -16,7 +16,7 @@
 в `work/handoff-backup` папки чата. `AGENTS.md` в репозитории и проверенных родительских каталогах не обнаружен.
 
 Это статическая проверка архитектуры и ключевых путей исполнения, дополненная автоматическими тестами и
-`python -m nori --check`. Она не заменяет прослушивание голоса, проверку живого интерфейса и длительный прогон.
+`python -m dronedesk --check`. Она не заменяет прослушивание голоса, проверку живого интерфейса и длительный прогон.
 
 | Phase | Current status | Existing implementation | Missing functionality | Required changes |
 |---|---|---|---|---|
@@ -54,14 +54,14 @@ shuffle/repeat. Команда показа текущего плейлиста 
 
 Фактическая проверка после изменений: полный `python -m pytest -q` — **2185 passed in 41.06s**, код 0;
 целевой набор контекста/плеера/английского — **350 passed**, код 0;
-`python -m compileall -q nori tests/test_player_continuation.py tests/test_context.py` — код 0;
-`git diff --check` — код 0; `python -m nori --check` — код 0, предупреждение о свободной памяти.
+`python -m compileall -q dronedesk tests/test_player_continuation.py tests/test_context.py` — код 0;
+`git diff --check` — код 0; `python -m dronedesk --check` — код 0, предупреждение о свободной памяти.
 Микрофон не прослушивался, синтез речи не проверялся на слух, реальные внешние media sessions не управлялись,
 новое интро и длительная стабильность не проверялись. Автотесты используют offscreen Qt и подменяют внешние действия.
 
 ### Подэтапы 11.11.2026
 
-**5.2 — секреты не попадают в историю.** Новый модуль `nori/privacy.py` — одна проверка для памяти
+**5.2 — секреты не попадают в историю.** Новый модуль `dronedesk/privacy.py` — одна проверка для памяти
 (`productivity/memory.py`, раньше она жила там) и для истории чата. `LocalAI._remember` не сохраняет обмен, в вопросе
 или ответе которого есть пароль, код, номер карты или ключ: ни в `chat.json`, ни в историю текущего сеанса (она
 отправляется модели со следующим вопросом). Файл, записанный до появления фильтра, очищается при загрузке, на диске
@@ -73,7 +73,7 @@ shuffle/repeat. Команда показа текущего плейлиста 
 **5.3 — завершение рабочего потока.** `Assistant.shutdown` при полной очереди выбрасывает ждущие команды и кладёт
 сигнал остановки; раньше он молча сдавался, и поток ждал вечно. Поток теперь хранится в `_worker`.
 
-**6.1 — свои команды.** `nori/commands/custom.py` (хранилище `commands.json`, обычный JSON) и редактор «Мои команды…»
+**6.1 — свои команды.** `dronedesk/commands/custom.py` (хранилище `commands.json`, обычный JSON) и редактор «Мои команды…»
 в меню. Своя фраза = до 6 обычных команд по порядку: «рабочий режим» → «открой хром», «громкость 30». Шаг — только
 то, что правила и так понимают как команду (по-русски или по-английски); путь к программе, строку оболочки или скрипт
 вписать некуда. Шаги идут через тот же Registry и те же проверки. Цепочка, в которой есть шаг с подтверждением, не
@@ -96,7 +96,7 @@ shuffle/repeat. Команда показа текущего плейлиста 
 
 ### Подэтап 4 — интро (11.11.2026, с запуском на экране)
 
-`nori/ui/intro.py` переписан в рамках того же QWidget-окна поверх рабочего стола; хаотичные случайные полосы и
+`dronedesk/ui/intro.py` переписан в рамках того же QWidget-окна поверх рабочего стола; хаотичные случайные полосы и
 «мусорный» текст убраны.
 
 1. **Инициализация** (0–0,9 с): экран темнеет, тонкая линия заполняется, подпись и счётчик. Ничего случайного.
@@ -167,7 +167,7 @@ shuffle/repeat. Команда показа текущего плейлиста 
 
 Аудит: семь окон (настройки, «Мои названия», «Мои команды», справка, напоминания, память, самопроверка) отрисованы
 настоящими шрифтами без показа на экране (`widget.grab()` на платформе windows) и просмотрены. Найдено и исправлено
-в общей таблице стилей `nori/ui/dialogs.py::STYLE`:
+в общей таблице стилей `dronedesk/ui/dialogs.py::STYLE`:
 
 - прокручиваемые области настроек и справки имели серый системный фон и системную полосу прокрутки;
 - поле числа, многострочное поле шагов и список не были названы в стиле и рисовались серыми;
@@ -371,9 +371,9 @@ shuffle/repeat. Команда показа текущего плейлиста 
 | «Интеграция Qwen» как ИИ | Qwen здесь распознаёт речь. Отвечает и выбирает инструменты Granite 4.1 3B через Ollama |
 | Голос только Piper | Piper — базовый голос; поверх него RVC (голоса дронов) или XTTS-v2 |
 | «Не создавай систему заранее записанных реплик» | Она уже есть: готовые реплики (`models/voices/<id>/lines_*`) играются мгновенно, остальное синтезируется. Убирать её нельзя: синтез на этом процессоре идёт 2–5 с на фразу. Новых записанных реплик план не добавляет |
-| Реестр инструментов нужно создать | Есть: `nori/tools/base.py` (ID, схема, уровень доступа, проверка, таймаут, результат) и `productivity/permissions.py` |
+| Реестр инструментов нужно создать | Есть: `dronedesk/tools/base.py` (ID, схема, уровень доступа, проверка, таймаут, результат) и `productivity/permissions.py` |
 | Личности персонажей нужно создать | Есть: `profiles.py`, `reactions.py`, `voicelines/`, `hidden.py` (русский и английский) |
-| Медиаплеер нужно создать | Есть: `nori/media`, `ui/player.py`, сессии Windows (GSMTC), ритм локальных файлов |
+| Медиаплеер нужно создать | Есть: `dronedesk/media`, `ui/player.py`, сессии Windows (GSMTC), ритм локальных файлов |
 
 Поэтому 2.0 — это достройка, а не перестройка. Ниже по каждой фазе указано, что уже работает и чего не хватает.
 
@@ -420,7 +420,7 @@ shuffle/repeat. Команда показа текущего плейлиста 
 
 - **Было:** моргание, взгляды, дыхание, наклон, прыжок на команду, дрожь на ошибку, «свои номера» дронов, глаза по
   настроению, кивки под музыку.
-- **Сделано:** `nori/ui/animation.py` (без Qt): 16 состояний из задания плюс три служебных, два слоя.
+- **Сделано:** `dronedesk/ui/animation.py` (без Qt): 16 состояний из задания плюс три служебных, два слоя.
   - *Поза* (одна в каждый момент): idle, listening, thinking, speaking, sleep, music listening, music paused. Смена позы
     смешивается за 0,35 с: покачивание под музыку затухает, когда её зовут, а не обрывается; после «слушаю» она
     опускается плавно. То, что она делает для пользователя, всегда важнее музыки.
@@ -469,7 +469,7 @@ shuffle/repeat. Команда показа текущего плейлиста 
 
 - **Есть:** правила → локальная модель → предложение инструмента → проверка → подтверждение; история чата по дронам;
   память пользователя с панелью просмотра и очистки; двухэтапный выбор инструментов.
-- **Сделано (10.11):** контекст действий, `nori/commands/context.py` и правило `Engine._follow_up`. После «открой
+- **Сделано (10.11):** контекст действий, `dronedesk/commands/context.py` и правило `Engine._follow_up`. После «открой
   ютуб» фраза «теперь найди Imagine Dragons» ищет на YouTube, «включи первый» включает первый ролик этого поиска;
   в Яндекс Музыке «теперь включи X» играет там же. Срабатывает только со словом-указателем («теперь», «там», «первый»):
   обычное «найди X» остаётся обычным поиском. Команда, понятная сама по себе («теперь включи музыку»), остаётся собой.
@@ -542,7 +542,7 @@ shuffle/repeat. Команда показа текущего плейлиста 
 Asked by the user: their own folder of the series' soundtrack (Pilot, Volume 1, 2, 3; 81 songs, 124 MB) becomes part of
 the program, with the order and the titles they wrote; two scenes by voice; no video and no folder pickers in the player.
 
-- `nori/media/ost/ost.json` is the list (albums, titles, order). The files are `nori/media/ost/<album>/01.m4a ...` and
+- `dronedesk/media/ost/ost.json` is the list (albums, titles, order). The files are `dronedesk/media/ost/<album>/01.m4a ...` and
   `cover.<ext>`, copied there by `scripts/import_ost.py <folder>` (matches a title to a file name whatever happened to
   its punctuation; copies, never moves). `library.builtin_albums()` reads them, `library.soundtrack()` is all four as
   one list. They come first in the library; the user's folders follow.
@@ -554,7 +554,7 @@ the program, with the order and the titles they wrote; two scenes by voice; no v
 - Player: the video mode, the video button, the video widget and the three "choose a folder" entries are gone; video
   files are no longer scanned. The badge by the title says where it plays from: "Саундтрек", "Мои файлы", or the
   external player's name. Folders are still chosen in the settings.
-- **Not in git:** the recordings and the covers (`.gitignore`: `/nori/media/ost/*/`). The repository's own rule
+- **Not in git:** the recordings and the covers (`.gitignore`: `/dronedesk/media/ost/*/`). The repository's own rule
   (THIRD_PARTY_NOTICES.md) is that nothing third-party is published without verified rights, and the user's wish to
   have the music on GitHub contradicts it; the decision is the user's and was put to them, not taken for them.
 - Verified: tests (`tests/test_soundtrack.py`), six real files loaded in the real player with the sound muted, two

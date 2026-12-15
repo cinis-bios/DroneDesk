@@ -39,6 +39,7 @@ def main() -> int:
     parser.add_argument("--model", required=True)
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--temperature", type=float, default=0.65)
+    parser.add_argument("--device", default="auto", choices=("auto", "cpu", "cuda"))
     args = parser.parse_args()
 
     proto_out = os.fdopen(os.dup(1), "wb", buffering=0)
@@ -57,6 +58,15 @@ def main() -> int:
         config.load_json(os.path.join(args.model, "config.json"))
         model = Xtts.init_from_config(config)
         model.load_checkpoint(config, checkpoint_dir=args.model, use_deepspeed=False, eval=True)
+        device = "cpu"
+        if args.device != "cpu" and torch.cuda.is_available():
+            try:
+                model.cuda()
+                device = "cuda"
+            except Exception:  # noqa: BLE001 - the card is full (the chat model lives there too) or the driver is too old
+                traceback.print_exc()
+                model.cpu()
+        print(f"voice model on {device}", file=sys.stderr, flush=True)
     except Exception:  # noqa: BLE001
         traceback.print_exc()
         return 2
@@ -69,11 +79,11 @@ def main() -> int:
         ref, cached = os.path.join(folder, "ref.wav"), os.path.join(folder, "latents.pth")
         if os.path.isfile(cached) and (not os.path.isfile(ref) or os.path.getmtime(cached) >= os.path.getmtime(ref)):
             data = torch.load(cached, map_location="cpu", weights_only=True)
-            voices[folder] = (data["gpt"], data["speaker"])
+            voices[folder] = (data["gpt"].to(device), data["speaker"].to(device))
             return voices[folder]
         with torch.inference_mode():
-            gpt, speaker = conditioning(model, ref, sf, np, torch)
-        torch.save({"gpt": gpt, "speaker": speaker}, cached)
+            gpt, speaker = conditioning(model, ref, sf, np, torch, device)
+        torch.save({"gpt": gpt.cpu(), "speaker": speaker.cpu()}, cached)
         voices[folder] = (gpt, speaker)
         return voices[folder]
 
@@ -110,20 +120,37 @@ def main() -> int:
         message = f"{type(exception).__name__}: {exception}".encode("utf-8")[:500]
         proto_out.write(b"ERR1" + struct.pack("<I", len(message)) + message)
 
+    def to_processor() -> None:
+        nonlocal device
+        device = "cpu"
+        model.cpu()
+        voices.clear()
+        torch.cuda.empty_cache()
+        print("the card ran out: the voice moves to the processor", file=sys.stderr, flush=True)
+
     while True:
         job = jobs.get()
         if job is None:
             return 0
         if job[0] == "voice":
             try:
-                load_voice(job[1])
+                try:
+                    load_voice(job[1])
+                except RuntimeError:
+                    if device == "cpu":
+                        raise
+                    to_processor()
+                    load_voice(job[1])
                 proto_out.write(b"RDY1")
             except Exception as exception:  # noqa: BLE001
                 error(exception)
             continue
         _kind, speed, voice, text = job
         stop.clear()
-        try:
+        sent = False
+
+        def speak() -> None:
+            nonlocal sent
             gpt, speaker = load_voice(voice)
             with torch.inference_mode():
                 stream = model.inference_stream(text, LANGUAGE, gpt, speaker, temperature=args.temperature, speed=speed,
@@ -134,12 +161,24 @@ def main() -> int:
                         break
                     samples = chunk.detach().cpu().numpy().astype("float32").reshape(-1)
                     proto_out.write(b"CHK1" + struct.pack("<I", len(samples)) + samples.tobytes())
+                    sent = True
+
+        try:
+            try:
+                speak()
+            except RuntimeError:
+                if device == "cpu" or sent:  # half a phrase was heard already: saying it again would be worse
+                    if device != "cpu":
+                        to_processor()
+                    raise
+                to_processor()
+                speak()
             proto_out.write(b"END1")
         except Exception as exception:  # noqa: BLE001
             error(exception)
 
 
-def conditioning(model, path, sf, np, torch):
+def conditioning(model, path, sf, np, torch, device="cpu"):
     """The model's own get_conditioning_latents, fed with audio read here (its loader needs torchcodec, which needs FFmpeg)."""
     audio, rate = sf.read(path, dtype="float32", always_2d=True)
     audio = torch.from_numpy(audio.mean(axis=1)).unsqueeze(0)
@@ -147,10 +186,10 @@ def conditioning(model, path, sf, np, torch):
 
     gpt_audio = F.resample(audio, rate, model.config.audio.sample_rate if hasattr(model.config.audio, "sample_rate") else 22050)
     gpt_rate = model.config.audio.sample_rate if hasattr(model.config.audio, "sample_rate") else 22050
-    gpt = model.get_gpt_cond_latents(gpt_audio[:, : gpt_rate * 30], gpt_rate, length=model.config.gpt_cond_len,
+    gpt = model.get_gpt_cond_latents(gpt_audio[:, : gpt_rate * 30].to(device), gpt_rate, length=model.config.gpt_cond_len,
                                      chunk_length=model.config.gpt_cond_chunk_len)
     speaker_audio = F.resample(audio, rate, 16000)
-    speaker = model.hifigan_decoder.speaker_encoder.forward(speaker_audio, l2_norm=True).unsqueeze(-1)
+    speaker = model.hifigan_decoder.speaker_encoder.forward(speaker_audio.to(device), l2_norm=True).unsqueeze(-1)
     return gpt, speaker
 
 

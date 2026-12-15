@@ -7,9 +7,9 @@ recogniser makes of the short ones ("сын", "вы", "н") were not understood 
 
 import pytest
 
-from nori.characters import ROSTER, find_character
-from nori.commands.engine import Ask, Call, Engine, Reply, Target
-from nori.commands.names import candidates
+from dronedesk.characters import ROSTER, find_character
+from dronedesk.commands.engine import Ask, Call, Engine, Reply, Target
+from dronedesk.commands.names import candidates
 
 
 class Resolver:

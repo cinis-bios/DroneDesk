@@ -56,9 +56,9 @@ def score(phrase: str, heard: str) -> tuple[bool, float]:
 
 
 def phrases_of(drone: str) -> list[str]:
-    from nori.characters import BY_ID
-    from nori.eggs import EGGS
-    from nori.speech.xtts_client import split_for_voice
+    from dronedesk.characters import BY_ID
+    from dronedesk.eggs import EGGS
+    from dronedesk.speech.xtts_client import split_for_voice
 
     character = BY_ID[drone]
     said: list[str] = []
@@ -73,7 +73,7 @@ COMMON_LABELS = ("YouTube", "Telegram", "браузер")  # what is opened most
 
 
 def fill_slots(line: str) -> list[str]:
-    """A library line with a placeholder (nori/voicelines: {label}, {where}) as it will really be said."""
+    """A library line with a placeholder (dronedesk/voicelines: {label}, {where}) as it will really be said."""
     if "{where}" in line:
         return [line.replace("{where}", ""), line.replace("{where}", " на YouTube")]
     if "{label}" in line:
@@ -82,9 +82,9 @@ def fill_slots(line: str) -> list[str]:
 
 
 def main(argv: list[str]) -> int:
-    from nori.characters import ROSTER
-    from nori.config import MODELS_DIR, Settings
-    from nori.speech.xtts_client import XttsClient, XttsError, line_key, speakable
+    from dronedesk.characters import ROSTER
+    from dronedesk.config import MODELS_DIR, Settings
+    from dronedesk.speech.xtts_client import XttsClient, XttsError, line_key, speakable
 
     settings = Settings()
     client = XttsClient(settings.voice.xtts_python, settings.voice.xtts_model_dir, str(ROOT / "scripts" / "xtts_worker.py"),
@@ -95,7 +95,7 @@ def main(argv: list[str]) -> int:
     argv = [a for a in argv if a != "--check"]
     asr = None
     if check:
-        from nori.speech.qwen_asr import QwenAsr
+        from dronedesk.speech.qwen_asr import QwenAsr
 
         asr = QwenAsr(settings.stt.qwen_model_path, language="Russian")  # no hint: it must hear what is there, not what is expected
     wanted = argv or [c.id for c in ROSTER if (MODELS_DIR / "voices" / c.id / "ref.wav").is_file()]

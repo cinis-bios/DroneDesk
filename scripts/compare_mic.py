@@ -1,10 +1,10 @@
-"""Say a phrase; see what GigaAM (NORI's recogniser) and Whisper large-v3-turbo (OpenVINO, Iris Xe) each heard.
+"""Say a phrase; see what GigaAM (DroneDesk's recogniser) and Whisper large-v3-turbo (OpenVINO, Iris Xe) each heard.
 Live microphone; the audio stays in memory and is never saved or played.
 
     .venv\\Scripts\\python.exe scripts\\compare_mic.py
 
-Close NORI first (one microphone). Ctrl+C to stop. A phrase ends after 3 s of quiet.
-For each phrase: the text and seconds of each model, and what NORI would do with it (recorded, never executed).
+Close DroneDesk first (one microphone). Ctrl+C to stop. A phrase ends after 3 s of quiet.
+For each phrase: the text and seconds of each model, and what DroneDesk would do with it (recorded, never executed).
 """
 
 import sys
@@ -18,14 +18,14 @@ sys.path.insert(0, ROOT.as_posix())
 
 import openvino_genai  # noqa: E402
 
-from nori.assistant import Assistant, State  # noqa: E402
-from nori.catalog import Catalog  # noqa: E402
-from nori.commands.engine import Engine  # noqa: E402
-from nori.config import Settings, data_dir  # noqa: E402
-from nori.memory import AliasStore  # noqa: E402
-from nori.speech import stt  # noqa: E402
-from nori.tools import build_registry, yandex_music  # noqa: E402
-from nori.tools.base import Result  # noqa: E402
+from dronedesk.assistant import Assistant, State  # noqa: E402
+from dronedesk.catalog import Catalog  # noqa: E402
+from dronedesk.commands.engine import Engine  # noqa: E402
+from dronedesk.config import Settings, data_dir  # noqa: E402
+from dronedesk.memory import AliasStore  # noqa: E402
+from dronedesk.speech import stt  # noqa: E402
+from dronedesk.tools import build_registry, yandex_music  # noqa: E402
+from dronedesk.tools.base import Result  # noqa: E402
 
 
 class Nothing:
@@ -51,10 +51,10 @@ class Nothing:
 
 def decider():
     d = data_dir()
-    catalog = Catalog(AliasStore(d / "aliases.json"), d / "apps-cache.json", Path.home() / "Pictures" / "NORI")
+    catalog = Catalog(AliasStore(d / "aliases.json"), d / "apps-cache.json", Path.home() / "Pictures" / "DroneDesk")
     catalog.refresh_apps()
     engine = Engine(catalog, music="yandex" if yandex_music.installed() else "youtube")
-    registry = build_registry(AliasStore(d / "aliases.json"), Path.home() / "Pictures" / "NORI")
+    registry = build_registry(AliasStore(d / "aliases.json"), Path.home() / "Pictures" / "DroneDesk")
     ran: list = []
     for tool in registry.all():
         tool.handler = (lambda n: (lambda **p: (ran.append((n, p.get("query"))), Result.done("ok"))[1]))(tool.id)

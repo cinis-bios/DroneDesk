@@ -9,11 +9,11 @@ import json
 
 import pytest
 
-from nori.assistant import Assistant
-from nori.commands.engine import Call, Engine, NoMatch
-from nori.config import Settings
-from nori.entities import Entity, EntityStore
-from nori.tools.base import Param, Registry, Result, Tool
+from dronedesk.assistant import Assistant
+from dronedesk.commands.engine import Call, Engine, NoMatch
+from dronedesk.config import Settings
+from dronedesk.entities import Entity, EntityStore
+from dronedesk.tools.base import Param, Registry, Result, Tool
 
 from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver
 

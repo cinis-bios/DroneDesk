@@ -6,9 +6,9 @@ windows and are checked by hand (see the final report), not here.
 
 import pytest
 
-from nori.assistant import State
-from nori.commands.engine import Call, Engine
-from nori.tools.telegram import _stem
+from dronedesk.assistant import State
+from dronedesk.commands.engine import Call, Engine
+from dronedesk.tools.telegram import _stem
 
 from test_assistant import world  # noqa: F401  (fixture)
 from test_commands import FakeResolver

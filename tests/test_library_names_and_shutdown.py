@@ -3,12 +3,12 @@
 import threading
 import time
 
-from nori.assistant import Assistant
-from nori.commands.engine import Engine
-from nori.config import Settings
-from nori.entities import EntityStore
-from nori.media import library
-from nori.tools.base import Registry, Result, Tool
+from dronedesk.assistant import Assistant
+from dronedesk.commands.engine import Engine
+from dronedesk.config import Settings
+from dronedesk.entities import EntityStore
+from dronedesk.media import library
+from dronedesk.tools.base import Registry, Result, Tool
 
 from test_assistant import Clock, FakeAI, FakeListener, FakeSpeaker, FakeUi, Resolver
 

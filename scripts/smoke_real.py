@@ -5,7 +5,7 @@
 Only the microphone is replaced - text is fed where Vosk's final result would
 arrive. Everything after that is the production path. Uses only harmless
 commands (time, current volume set to itself, what is playing, a screenshot
-into the test data folder, one conversational question). You will hear NORI.
+into the test data folder, one conversational question). You will hear DroneDesk.
 """
 
 from __future__ import annotations
@@ -18,17 +18,17 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-os.environ.setdefault("NORI_DATA_DIR", str(Path(tempfile.gettempdir()) / "nori2-smoke"))
+os.environ.setdefault("DRONEDESK_DATA_DIR", str(Path(tempfile.gettempdir()) / "dronedesk-smoke"))
 
-from nori.ai import LocalAI  # noqa: E402
-from nori.assistant import Assistant, State  # noqa: E402
-from nori.catalog import Catalog  # noqa: E402
-from nori.commands.engine import Engine  # noqa: E402
-from nori.config import Settings, data_dir  # noqa: E402
-from nori.memory import AliasStore  # noqa: E402
-from nori.speech.tts import Speaker  # noqa: E402
-from nori.tools import build_registry  # noqa: E402
-from nori.tools.system import get_volume  # noqa: E402
+from dronedesk.ai import LocalAI  # noqa: E402
+from dronedesk.assistant import Assistant, State  # noqa: E402
+from dronedesk.catalog import Catalog  # noqa: E402
+from dronedesk.commands.engine import Engine  # noqa: E402
+from dronedesk.config import Settings, data_dir  # noqa: E402
+from dronedesk.memory import AliasStore  # noqa: E402
+from dronedesk.speech.tts import Speaker  # noqa: E402
+from dronedesk.tools import build_registry  # noqa: E402
+from dronedesk.tools.system import get_volume  # noqa: E402
 
 
 class Ui:

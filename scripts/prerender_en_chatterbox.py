@@ -1,6 +1,6 @@
 """Renders the drone's English lines ahead of time: Chatterbox in her real voice, each of her own lines in the tone of its
 situation (scripts/uzi_tone_layout.py: reference clip + exaggeration/cfg/temperature), everything else in variant K. prerender_en_rvc.py then puts her RVC model over each, and the app plays the result instead of
-synthesising the sentence (nori/speech/tts.py, ready_line).
+synthesising the sentence (dronedesk/speech/tts.py, ready_line).
 
     .venv/Scripts/python.exe scripts/prerender_en_lines.py                 # the list: command replies first, then her lines
     .venv-chatterbox/Scripts/python.exe scripts/prerender_en_chatterbox.py  # this
@@ -34,7 +34,7 @@ from prerender_en_check import say, strict, verdict, whisper, words  # noqa: E40
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import importlib  # noqa: E402
 
-CHAR = os.environ.get("NORI_CHAR", "uzi")  # which drone: her tone layout, her folders
+CHAR = os.environ.get("DRONEDESK_CHAR", "uzi")  # which drone: her tone layout, her folders
 _layout = importlib.import_module(f"{CHAR}_tone_layout")
 BODRAYA, TONES, tone_of_filled = _layout.BODRAYA, _layout.TONES, _layout.tone_of_filled
 

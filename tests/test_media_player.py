@@ -6,12 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from nori.commands.engine import Call, Engine
-from nori.media import library, sessions
-from nori.media.beat import BeatDetector
-from nori.media.queue import PlayQueue
-from nori.media.theme import accent_for
-from nori.tools import media as media_tools
+from dronedesk.commands.engine import Call, Engine
+from dronedesk.media import library, sessions
+from dronedesk.media.beat import BeatDetector
+from dronedesk.media.queue import PlayQueue
+from dronedesk.media.theme import accent_for
+from dronedesk.tools import media as media_tools
 
 from test_commands import FakeResolver
 
@@ -248,7 +248,7 @@ def test_no_player(monkeypatch):
 # ------------------------------------------------------------------ albums and songs by voice (DroneDesk 2.0, phase 3)
 
 def _two_albums():
-    from nori.media.library import Album, Track
+    from dronedesk.media.library import Album, Track
 
     one = Album("Volume 1", "x/1", "AJ DiSpirito", [Track("a.mp3", "Disassembly Required"), Track("b.mp3", "Eternal Dream")])
     two = Album("Volume 2", "x/2", "AJ DiSpirito", [Track("c.mp3", "Knife Dance"), Track("d.mp3", "Eternal Dream Reprise")])
@@ -256,7 +256,7 @@ def _two_albums():
 
 
 def test_a_song_is_found_by_all_the_words_said_and_never_guessed():
-    from nori.media.library import find_track
+    from dronedesk.media.library import find_track
 
     albums = _two_albums()
     album, index = find_track(albums, "knife dance")
@@ -268,7 +268,7 @@ def test_a_song_is_found_by_all_the_words_said_and_never_guessed():
 
 
 def test_the_phrases_for_albums_and_own_songs():
-    from nori.commands.engine import Call, Engine
+    from dronedesk.commands.engine import Call, Engine
 
     class Nothing:
         def resolve(self, name):
