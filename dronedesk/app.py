@@ -159,8 +159,8 @@ def set_autostart(enabled: bool) -> None:
     command = f'"{pythonw}" "{APP_DIR / "start_dronedesk.pyw"}"'
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
         if enabled:
-            winreg.SetValueEx(key, brand.PRODUCT, 0, winreg.REG_SZ, command)
-        for name in ("NORI2",) if enabled else (brand.PRODUCT, "NORI2"):  # "NORI2": the entry of earlier versions
+            winreg.SetValueEx(key, PRODUCT, 0, winreg.REG_SZ, command)
+        for name in ("NORI2",) if enabled else (PRODUCT, "NORI2"):  # "NORI2": the entry of earlier versions
             try:
                 winreg.DeleteValue(key, name)
             except FileNotFoundError:
@@ -253,6 +253,7 @@ class DroneDeskApp:
 
         if self.listener is not None:
             self.listener.deaf_source = self.assistant.is_deaf  # the microphone hears nothing while she talks
+            self.listener.listening_source = lambda: self.assistant.state is State.LISTENING
 
         # ------------------------------------------------------- signals
         b = self.bridge
@@ -1250,7 +1251,7 @@ class DroneDeskApp:
         self._apply_media_settings()
         try:
             set_autostart(self.settings.start_with_windows)
-        except OSError:
+        except Exception:  # never let it stop the rest of the save (the language, the calendars) as it once did
             log.exception("autostart change failed")
         self.ai.status = "unknown"
         if self.settings.calendar.ics:

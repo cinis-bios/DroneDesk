@@ -43,7 +43,12 @@ FILLER = {"а", "э", "м", "эм", "ну", "ээ", "хм"}  # what a character 
 
 
 STALE_PHRASE_S = 15.0  # a phrase whose text arrives later than this after it was spoken is dropped
-MAX_COMMAND_S = 10.0 # Qwen is not run on longer stretches (about 4 s of work per 10 s of sound)
+MAX_COMMAND_S = 10.0  # the longest a phrase may be made (stt.max_phrase_s); Qwen takes about 4 s of work per 10 s of sound
+
+
+def phrase_blocks(seconds: float) -> int:
+    """stt.max_phrase_s in 100 ms blocks, kept between 3 s and MAX_COMMAND_S."""
+    return int(max(3.0, min(MAX_COMMAND_S, float(seconds or MAX_COMMAND_S))) * 10)
 
 
 class SttError(Exception):
@@ -254,16 +259,16 @@ class Listener(threading.Thread):
         self.device_name: str | None = config.input_device
         self.active_device = ""
         self.deaf_source: Callable[[], bool] | None = None  # set by the assistant: "is DroneDesk talking?"
+        self.listening_source: Callable[[], bool] | None = None  # set by the assistant: "is she listening to a command?"
         self._model = None
         self._latest = 0  # serial of the newest phrase handed to the worker
         self._epoch = 0  # bumped by discard_heard(): a phrase read under an older epoch is history and never reported
         self._qwen = None  # Qwen3-ASR-1.7B when backend is "qwen"
         self._english = None  # Whisper large-v3-turbo on the iGPU (optional, loads in the background)
         self._doubt = None  # which words sound English-ish (speech/doubt.py), set up with the model
-        # Qwen reads nothing over MAX_COMMAND_S, so a stretch that long without a pause is cut at once and treated as the room's
-        # sound (music, a video) instead of being collected for 25 s while a real command could not be heard.
-        self._endpointer = (Endpointer(max_blocks=int(MAX_COMMAND_S * 10), drop_long=True) if config.backend == "qwen"
-                            else Endpointer())
+        # In a noisy room the pause that ends a phrase may never come. A phrase is cut after stt.max_phrase_s and read as it
+        # is: the user's words are in it. (It used to be thrown away as "the room's sound" at 10 s, command and all.)
+        self._endpointer = Endpointer(max_blocks=phrase_blocks(config.max_phrase_s), drop_long=True)
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="dronedesk-asr")  # keeps phrases in order
         self._generation = 0  # bumped whenever pending live-text jobs must be discarded
         self._partial_busy = False
@@ -294,8 +299,8 @@ class Listener(threading.Thread):
         self._switch.set()
 
     def shutdown(self) -> None:
+        self._stop.set()  # first: the microphone loop must not hand the worker a phrase after it is shut down
         self._worker.shutdown(wait=False, cancel_futures=True)
-        self._stop.set()
         self._open.set()
         self._switch.set()
 
@@ -548,16 +553,25 @@ class Listener(threading.Thread):
             self.on_level(min(1.0, level * 6))
             if deaf:
                 continue
+            self._endpointer.max_blocks = phrase_blocks(self.config.max_phrase_s)  # a change in the settings applies at once
             event = self._endpointer.feed(data, gate.update(level))
             now = time.monotonic()
             if event == "start":
                 next_partial = now + PARTIAL_EVERY
             elif event == "long":
+                # No pause within stt.max_phrase_s: noise around the voice, or a sound that goes on. Either way it is read:
+                # her name or a command may be in it.
                 self._generation += 1
                 pcm = self._endpointer.take()
-                typical = sustained_level(pcm)
-                gate.absorb(typical)
-                log.info("skipped a %.0f s stretch of sound (not a command); level %.4f is now the room's", len(pcm) / (2 * RATE), typical)
+                listening = bool(self.listening_source and self.listening_source())
+                if not listening:
+                    # Not spoken to: the sound is probably the room (music, a video). Its level becomes the room's, so that
+                    # it doesn't start a new phrase every few seconds; a voice over it still does.
+                    gate.absorb(sustained_level(pcm))
+                log.info("cut a %.0f s phrase with no pause (%s); reading it", len(pcm) / (2 * RATE),
+                         "listening" if listening else "waiting")
+                self._latest += 1
+                self._submit(self._finished, pcm, self._latest, self._epoch, now)
             elif event in ("end", "drop"):
                 self._generation += 1  # live-text jobs for this phrase are now out of date
                 pcm = self._endpointer.take()
@@ -569,8 +583,16 @@ class Listener(threading.Thread):
                         log.info("skipped a %.0f s stretch of sound (not a command)", seconds)
                     else:
                         self._latest += 1
-                        self._worker.submit(self._finished, pcm, self._latest, self._epoch, now)
+                        self._submit(self._finished, pcm, self._latest, self._epoch, now)
             elif self._endpointer.active and now >= next_partial and not self._partial_busy and self._qwen is None:  # too slow for live text
                 self._partial_busy = True
                 next_partial = now + PARTIAL_EVERY
-                self._worker.submit(self._live_text, self._endpointer.snapshot(), self._generation)
+                self._submit(self._live_text, self._endpointer.snapshot(), self._generation)
+
+    def _submit(self, *job) -> None:
+        if self._stop.is_set():
+            return
+        try:
+            self._worker.submit(*job)
+        except RuntimeError:  # shut down between the check and the call: the app is closing
+            pass

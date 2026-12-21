@@ -762,6 +762,24 @@ class SettingsDialog(UtilityDialog):
         row.addWidget(self.sensitivity, 1)
         row.addWidget(value)
         self._add(sense, T("чувствительность шум тихая речь", "sensitivity noise quiet speech"))
+        self.max_phrase = _slider(3, 10, int(round(s.stt.max_phrase_s)))
+        self._bind(lambda v: self.max_phrase.setValue(int(round(v.stt.max_phrase_s))))
+        self.max_phrase.setAccessibleName(T("Длина команды", "Command length"))
+        cap = QWidget()
+        cap.setToolTip(T("В шуме тишина после слов может не наступить: через столько секунд она перестаёт слушать и выполняет "
+                         "то, что услышала.",
+                         "In a noisy room the silence after your words may never come: after this many seconds she stops "
+                         "listening and acts on what she heard."))
+        row = QHBoxLayout(cap)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(18)
+        seconds = QLabel(T(f"{self.max_phrase.value()} с", f"{self.max_phrase.value()} s"))
+        seconds.setFixedWidth(40)
+        self.max_phrase.valueChanged.connect(lambda v: seconds.setText(T(f"{v} с", f"{v} s")))
+        row.addWidget(QLabel(T("Длина команды", "Command length")))
+        row.addWidget(self.max_phrase, 1)
+        row.addWidget(seconds)
+        self._add(cap, T("длина команды шум таймер секунды слушать", "command length noise timer seconds listen"))
 
         card = self._card(T("Имя", "Wake word"), " ", left)
         self._wake_hint = card.itemAt(0).layout().itemAt(1).widget()
@@ -1431,6 +1449,7 @@ class SettingsDialog(UtilityDialog):
         s = self.settings
         s.stt.input_device = self.mic.currentData()
         s.stt.sensitivity = self.sensitivity.value()
+        s.stt.max_phrase_s = float(self.max_phrase.value())
         s.wake.enabled = self.voice_wake.isChecked()
         for who, typed in {**self._wake_words, self.character.id: self.wake_words.text()}.items():
             words = [w.strip().lower() for w in typed.split(",") if w.strip()]

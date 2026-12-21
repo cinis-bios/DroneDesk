@@ -88,6 +88,9 @@ class SttConfig:
     model_path: str = str(MODELS_DIR / "gigaam-ml")
     input_device: str | None = None  # None = Windows default microphone
     sensitivity: int = 85  # 0..100; lower ignores quiet background sound
+    # The longest one phrase may be, in seconds (3..10). In a noisy room the pause that ends a phrase may never come: the phrase
+    # is cut here and read as it is. Shorter answers sooner in noise; longer leaves room for long dictation.
+    max_phrase_s: float = 7.0
     diagnostic: bool = False  # hearing check: show what was heard and understood, execute nothing
     english_pass: bool = True  # Whisper reads phrases where GigaAM doubts words (English names in a Russian sentence)
     english_model_path: str = str(MODELS_DIR / "whisper-ov")
