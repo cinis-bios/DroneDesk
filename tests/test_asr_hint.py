@@ -38,3 +38,28 @@ def test_the_audio_goes_where_the_prompt_says_with_or_without_a_hint():
     plain, _ = _bare("")._prompt(7)
     hinted, _ = _bare(HINT)._prompt(7)
     assert len(hinted) == len(plain) + len(HINT)
+
+
+def test_the_merged_decoder_answers_as_the_two_old_sessions_did():
+    """qwen_merge.py (2026-12-24): one session, `prefill` picks the branch, the other branch gets empty stand-ins."""
+    from types import SimpleNamespace
+
+    from dronedesk.speech.qwen_asr import _Merged
+
+    seen = []
+
+    class Session:
+        def get_inputs(self):
+            return [SimpleNamespace(name="past_keys", shape=[28, "batch", 8, "past_seq_len", 128]),
+                    SimpleNamespace(name="input_embeds", shape=["batch", 1, 2048])]
+
+        def run(self, outputs, feed):
+            seen.append(feed)
+            return ["logits", "keys", "values"]
+
+    init, step = _Merged.pair(Session())
+    init.run(None, {"input_ids": "ids"})
+    step.run(None, {"input_embeds": "embeds"})
+    assert bool(seen[0]["prefill"]) and seen[0]["input_ids"] == "ids"
+    assert not bool(seen[1]["prefill"]) and seen[1]["input_embeds"] == "embeds"
+    assert seen[1]["past_keys"].shape == (28, 1, 8, 0, 128)

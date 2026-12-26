@@ -18,10 +18,13 @@ starts playing as soon as Piper finishes the first sentence.
 
 from __future__ import annotations
 
+import gc
 import logging
 import queue
 import re
 import threading
+import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -33,11 +36,16 @@ from .rvc_client import OUT_RATE as RVC_RATE
 from .rvc_client import RvcClient, RvcError
 from .xtts_client import OUT_RATE as XTTS_RATE
 from .xtts_client import XttsClient, XttsError, split_for_voice
+from . import chatterbox_client as cbx
 
 START_GATE_TIMEOUT_S = 90.0  # the voice model waits this long for hearing to be ready, then loads anyway
 
 log = logging.getLogger("dronedesk.tts")
 
+CBX_WAIT_S = 60.0  # with no RVC to fall back on (chatterbox_rvc off), a phrase waits this long for Chatterbox to load
+WAKE_TO_SOUND_S = 120.0  # a first sound later than this after her name is not an answer to it (nothing logged)
+SLOW_REPLY_S = 8.0  # a live reply not speaking by then is slow (tiers.SLOW_REPLY_S): it goes through Piper and RVC
+FIRST_PIECE_CHARS = 28  # EXPERIMENT (Chatterbox): the first piece of a reply, short so she starts sooner
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
 
@@ -77,6 +85,13 @@ def ready_line(folder: Path | None, text: str) -> np.ndarray | None:
 
 
 CHARS_PER_SECOND = 14.0  # how fast XTTS-v2 reads Russian, measured: for telling how long a sentence will be
+
+
+@dataclass
+class _Recorded:
+    """A request of say_recorded: the words (for the log and the mouth) and the audio from the drone's folder."""
+    text: str
+    audio: np.ndarray
 
 
 class VoiceError(Exception):
@@ -141,11 +156,17 @@ class Speaker:
 
     _closed = False  # close() was called: the worker thread ends
 
+    _off = False  # unload() sets it per object; the class default keeps objects made without __init__ (tests) working
+
     def __init__(self, config: VoiceConfig, on_level: Callable[[float], None] | None = None,
                  on_start: Callable[[], None] | None = None, on_end: Callable[[bool], None] | None = None,
-                 on_problem: Callable[[str], None] | None = None, rvc: RvcClient | None = None) -> None:
+                 on_problem: Callable[[str], None] | None = None, rvc: RvcClient | None = None,
+                 on_slow: Callable[[], None] | None = None) -> None:
         check_voice(config)
         self.config = config
+        self.on_slow = on_slow or (lambda: None)  # several live replies were slow to start: the app suggests a lighter tier
+        self._slow_replies: list[bool] = []  # the last few live replies: slow to start or not
+        self._reply_slow = False  # this reply went the fast way because the live model was too slow
         self.on_problem = on_problem or (lambda _text: None)
         self._rvc = rvc
         # The voice of the active character: her model folder and pitch (None: she has no model, so the Piper voice
@@ -154,6 +175,10 @@ class Speaker:
         self._active_pitch = config.rvc_pitch
         self._xtts: XttsClient | None = None
         self._xtts_voice: str | None = None  # the active drone's folder under models/voices; None: she has none, Piper speaks
+        self._cbx: cbx.ChatterboxClient | None = None  # EXPERIMENT: the live Chatterbox voice (config.chatterbox)
+        self._cbx_loading = False  # a background start of Chatterbox is under way
+        self._off = False  # unload(): answers are text only, every voice model is out of memory until load() again
+        self.emotion = "neutral"  # her mood for the next phrase, set by the assistant (reactions.Reactions.emotion)
         self._xtts_pace = 2.0  # seconds of work per second of speech, measured as she goes (the start is this laptop's figure)
         self._voice_lock = threading.Lock()
         self._swaps = 0  # model changes under way: speech waits for all of them
@@ -166,6 +191,11 @@ class Speaker:
         self.on_end = on_end or (lambda _completed: None)
         self._voice = None
         self._ready = threading.Event()
+        # Set while no start of the RVC worker is under way. load() starts it in the background: recorded lines play at
+        # once, a phrase that needs converting waits on this.
+        self._rvc_settled = threading.Event()
+        self._rvc_settled.set()
+        self._rvc_make = threading.Lock()  # one RvcClient, even when the start-up and a drone switch race
         self._requests: queue.Queue[tuple[int, str, tuple[float, float], bool]] = queue.Queue(maxsize=32)  # a long answer is many sentences
         # The active drone's delivery: (speed factor on top of config.speed, seconds of silence between sentences). Set by
         # the assistant before each reply (reactions.Reactions.delivery); a phrase keeps the delivery it was queued with.
@@ -179,22 +209,34 @@ class Speaker:
         self._taking = False  # a phrase has left the queue but is not playing yet (the audio output is opening, a model loading)
         self.current_text = ""
         self.start_gate: threading.Event | None = None  # set by the app: the voice model loads after hearing is ready
+        self._woken: tuple[float, bool] | None = None  # (when her name was heard, was her voice converter resting then)
+        self.on_crash: Callable[[str], None] = lambda _text: None  # the app's crash catcher (health.py, IDEAS_PLAN item 20)
+        self._held = False  # the crash catcher gave up: phrases are shown only, until the readiness check's Fix
         threading.Thread(target=self._worker, name="dronedesk-tts", daemon=True).start()
 
     # ----------------------------------------------------------- lifecycle
 
     def load(self) -> None:
-        """Blocking model load + warm-up synthesis (the first synthesis is ~10x slower)."""
+        """Blocking model load + warm-up synthesis (the first synthesis is ~10x slower). Also what brings her voice back
+        after unload()."""
         from piper import PiperVoice
+
+        self._off = False
 
         self._base_path = base_model(self.config)
         self._voice = PiperVoice.load(self._base_path)
         list(self._voice.synthesize("Hello." if i18n.en() else "Привет."))
-        if self._rvc_wanted():
-            self._start_rvc()
+        if self._rvc_wanted() and not self._rvc_lazy():
+            # In the background, after hearing (2026-12-22: started side by side with Qwen3-ASR on four cores, the worker
+            # took 21-132 s instead of ~16 s alone, and until then not even her recorded greeting could play).
+            self._rvc_settled.clear()
+            threading.Thread(target=self._start_rvc_quietly, name="dronedesk-rvc-load", daemon=True).start()
         if self._xtts_wanted():
             # Half a minute and more. Meanwhile what is rendered ahead of time plays at once, the rest waits for the model.
             threading.Thread(target=self._start_xtts_quietly, name="dronedesk-xtts-load", daemon=True).start()
+        if self._cbx_wanted() and not self._cbx_loading:
+            self._cbx_loading = True
+            threading.Thread(target=self._start_cbx_quietly, name="dronedesk-chatterbox-load", daemon=True).start()
         self._ready.set()
         log.info("voice ready: %s (%s) @ %d Hz", Path(self._base_path).name,
                  f"xtts {Path(self._xtts_voice).name}" if self._xtts_wanted() else
@@ -208,6 +250,190 @@ class Speaker:
     def _xtts_wanted(self) -> bool:
         """XTTS is on and the active character has a voice for it."""
         return backend_of(self.config) == "xtts" and self._xtts_voice is not None
+
+    def _drone(self) -> str:
+        source = self._active_dir or self._xtts_voice
+        if not source:
+            return ""
+        path = Path(source)
+        return (path.parent if path.suffix else path).name
+
+    def _cbx_wanted(self) -> bool:
+        """EXPERIMENT: Chatterbox is switched on, she speaks English through her RVC model, and she has its voices."""
+        return (getattr(self.config, "chatterbox", "off") in ("new", "all") and i18n.en() and self._rvc_wanted()
+                and self._drone() in cbx.DRONES and cbx.available(self.config.chatterbox_dir,
+                                                                       getattr(self.config, "chatterbox_model", "turbo")))
+
+    def _rvc_lazy(self) -> bool:
+        """Chatterbox speaks in its own copy of her voice (chatterbox_rvc off, the user's choice 2026-12-21): the RVC
+        worker (2.3 GB, and the slowest step) is not kept loaded. It starts only if Chatterbox fails mid-reply."""
+        return self._cbx_wanted() and not getattr(self.config, "chatterbox_rvc", True)
+
+    def _rvc_now(self) -> RvcClient:
+        """The RVC worker, started now if it is not running (a fallback without it would speak in a stranger's voice)."""
+        if self._rvc is None or not self._rvc.alive:
+            self._start_rvc()
+        return self._rvc
+
+    def _cbx_ready(self) -> bool:
+        """Chatterbox is wanted and loaded. Wanted but still loading (or not started): the phrase goes the usual way,
+        Piper and RVC, at once, and the model is started in the background for the next one. Measured 2026-12-20: a
+        request typed 20 s after the start waited 14 s for the load and was then cut by the next listen."""
+        if not self._cbx_wanted():
+            return False
+        client = self._cbx
+        if client is not None and client.ready_now:
+            return True
+        if not self._cbx_loading:
+            self._cbx_loading = True
+            threading.Thread(target=self._start_cbx_quietly, name="dronedesk-chatterbox-start", daemon=True).start()
+        if self._rvc_lazy():  # nothing loaded to say it another way: wait for the model rather than start RVC
+            import time
+            deadline = time.monotonic() + CBX_WAIT_S
+            while self._cbx_loading and not self._closed and time.monotonic() < deadline:
+                time.sleep(0.1)
+            client = self._cbx
+            return client is not None and client.ready_now
+        return False
+
+    def _start_cbx(self) -> cbx.ChatterboxClient:
+        with self._voice_lock:
+            if self._cbx is None:
+                logs = data_dir() / "logs"
+                logs.mkdir(exist_ok=True)
+                self._cbx = cbx.ChatterboxClient(self.config.chatterbox_dir, logs / "chatterbox.log",
+                                                 cfm_steps=self.config.chatterbox_cfm_steps,
+                                                 one_voice=self.config.chatterbox_one_voice,
+                                                 model=getattr(self.config, "chatterbox_model", "turbo"))
+            client = self._cbx
+        client.start()
+        return client
+
+    def _start_cbx_quietly(self) -> None:
+        self._cbx_loading = True
+        try:
+            gate = self.start_gate
+            if gate is not None and not gate.wait(START_GATE_TIMEOUT_S):
+                log.warning("recogniser not ready after %.0f s; loading chatterbox anyway", START_GATE_TIMEOUT_S)
+            if self._off:
+                return
+            self._start_cbx()
+            self._close_if_off()
+        except XttsError as error:  # her usual voice carries on; the next phrase tries to start it again
+            log.error("chatterbox failed to start: %s", error)
+        finally:
+            self._cbx_loading = False
+
+    def _pieces_cbx(self, text: str, rvc, voice=None, syn=None):
+        """EXPERIMENT: (audio, None) per piece, made live by Chatterbox in a tone chosen from her mood and the words,
+        then put through her RVC model like every English line.
+
+        Chatterbox (graphics chip) makes the next piece while RVC (processor) converts this one: one after the other,
+        a piece cost made + rvc; side by side it costs the longer of the two. The first piece of a reply is kept short
+        (FIRST_PIECE_CHARS) so she starts sooner. Chatterbox failing in the middle (crashed, timed out) is no error for
+        her: the rest of the reply goes the usual way, Piper and RVC. Logs how long each step took."""
+        import time
+
+        client = self._cbx
+        folder = self._ready_folder()
+        started = time.perf_counter()
+        sentences = [x.strip() for x in _SENTENCE_END.split(text.strip()) if x.strip()]
+        jobs: queue.Queue = queue.Queue(maxsize=2)  # at most two pieces made ahead
+        halt = threading.Event()
+
+        def put(item) -> bool:
+            while not halt.is_set():
+                try:
+                    jobs.put(item, timeout=0.1)
+                    return True
+                except queue.Full:
+                    continue
+            return False
+
+        def produce() -> None:
+            first_piece, index = True, 0
+            try:
+                for index, sentence in enumerate(sentences):
+                    if halt.is_set():
+                        return
+                    if client is None or not client.ready_now:
+                        put(("fallback", index, "chatterbox is not running"))
+                        return
+                    if self.config.chatterbox == "new":
+                        ready = ready_line(folder, sentence)
+                        if ready is not None:
+                            if not put(("ready", ready, None)):
+                                return
+                            continue
+                    tone = cbx.tone_for(sentence, self.emotion)  # one tone for the whole sentence
+                    parts = cbx.pieces(sentence, self.config.chatterbox_piece_chars)
+                    if first_piece and parts and len(parts[0]) > FIRST_PIECE_CHARS:
+                        shorter = cbx.pieces(parts[0], FIRST_PIECE_CHARS)
+                        if all(x[-1] in ",;:—–-" for x in shorter[:-1]):  # only where she would pause anyway
+                            parts = shorter + parts[1:]
+                    for piece in parts:
+                        made = time.perf_counter()
+                        try:
+                            audio = np.concatenate(list(client.speak(piece, client.voice_spec(tone)))
+                                                   or [np.zeros(0, np.float32)])
+                        except XttsError as error:
+                            put(("fallback", index, str(error)))
+                            return
+                        first_piece = False
+                        if halt.is_set() or not put(("made", audio, (tone, piece, time.perf_counter() - made))):
+                            return
+            except Exception as error:  # noqa: BLE001 - whatever it was, the reply must still be said
+                log.exception("chatterbox piece failed")
+                put(("fallback", index, str(error)))
+            finally:
+                put(("end", None, None))
+
+        threading.Thread(target=produce, name="dronedesk-chatterbox-make", daemon=True).start()
+        first, silent = True, True  # silent: nothing of this reply has been given out yet
+        try:
+            while True:
+                try:  # the first sound has SLOW_REPLY_S to come; after that each piece takes what it takes
+                    kind, payload, meta = jobs.get(timeout=SLOW_REPLY_S if silent else None)
+                except queue.Empty:
+                    halt.set()
+                    self._reply_slow = True
+                    log.warning("chatterbox gave nothing in %.0f s; this reply goes through Piper and RVC", SLOW_REPLY_S)
+                    kind, payload, meta = "fallback", 0, "too slow"
+                if kind == "end":
+                    return
+                if kind == "ready":
+                    silent = False
+                    yield payload, None
+                    continue
+                if kind == "fallback":
+                    log.warning("chatterbox failed (%s); the rest of the reply goes the usual way", meta)
+                    if voice is not None and payload < len(sentences):
+                        rest = " ".join(sentences[payload:])
+                        if rvc is not None:
+                            yield from self._pieces(voice, rest, syn, rvc)
+                        else:  # RVC was not loaded (chatterbox_rvc off): start it, and convert here
+                            from piper import SynthesisConfig
+                            plain = SynthesisConfig(length_scale=syn.length_scale, volume=1.0)  # volume is applied later
+                            worker = self._rvc_now()
+                            for ready, chunk in self._pieces(voice, rest, plain, worker):
+                                yield (ready if ready is not None
+                                       else worker.convert(np.asarray(chunk.audio_float_array, dtype=np.float32),
+                                                           chunk.sample_rate)), None
+                    return
+                audio, (tone, piece, made) = payload, meta
+                converted = time.perf_counter()
+                if rvc is not None and len(audio) and self.config.chatterbox_rvc:
+                    audio = rvc.convert(audio, cbx.RATE)
+                converted = time.perf_counter() - converted
+                # what is still queued to play when this piece arrives: 0 means she fell silent waiting for it
+                queued = self._pending_samples() / RVC_RATE
+                log.info("chatterbox: tone %s, %d chars, made %.1f s + rvc %.1f s for %.1f s of speech, %.1f s still playing%s",
+                         tone, len(piece), made, converted, len(audio) / RVC_RATE, queued,
+                         f"; first sound {time.perf_counter() - started:.1f} s after the reply began" if first else "")
+                first = silent = False
+                yield audio, None
+        finally:
+            halt.set()  # the reply was cut (a stop, a new phrase): the maker stops after the piece in hand
 
     def _start_xtts(self) -> None:
         with self._voice_lock:  # the start of the program and a change of drone may come here together
@@ -230,8 +456,11 @@ class Speaker:
         gate = self.start_gate
         if gate is not None and not gate.wait(START_GATE_TIMEOUT_S):
             log.warning("recogniser not ready after %.0f s; loading the voice anyway", START_GATE_TIMEOUT_S)
+        if self._off:
+            return
         try:
             self._start_xtts()
+            self._close_if_off()
         except XttsError as error:
             log.error("voice model failed: %s", error)
             self.on_problem(str(error))
@@ -240,14 +469,71 @@ class Speaker:
         """Called now and then by the application: the XTTS model leaves memory after `xtts_rest_min` silent minutes. It takes
         half a minute to come back (measured: 34 s). Until then only phrases stored on disk are said; a new one is left to the
         bubble: waiting for it would keep her "speaking", and so deaf, all that time."""
+        if self.busy or self._swaps:
+            return False
+        # Chatterbox too (1.8 GB, back in ~7 s): she was called -> warm_up() starts it at once, and until it answers her
+        # replies go the usual way (Piper and her RVC model), so nothing waits. RVC rests after rvc_rest_min (~10 s back,
+        # measured 24.12.2026; the old ~40 s was with the recogniser loading at the same time) and is started on her name.
+        rvc, rvc_minutes = getattr(self, "_rvc", None), getattr(self.config, "rvc_rest_min", 0)
+        if rvc is not None and rvc_minutes > 0:
+            rvc.rest(rvc_minutes * 60)
+        cbx_minutes = getattr(self.config, "chatterbox_rest_min", 0)
+        if self._cbx is not None and cbx_minutes > 0 and self._cbx.rest(cbx_minutes * 60):
+            log.info("chatterbox unloaded after %d silent minutes; it comes back when she is called", cbx_minutes)
         minutes = self.config.xtts_rest_min
-        if self._xtts is None or minutes <= 0 or self.busy or self._swaps:
+        if self._xtts is None or minutes <= 0:
             return False
         self._resting = self._xtts.rest(minutes * 60) or self._resting
         return self._resting
 
+    def unload(self) -> bool:
+        """Answers are text only (io.output): Piper, her voice converter, XTTS and Chatterbox all leave memory, and the
+        sound output is let go. Nothing is said until load() runs again. True when anything was loaded."""
+        with self._voice_lock:
+            self._off = True
+            self._ready.clear()
+            voice, self._voice = self._voice, None
+            workers = [w for w in (self._rvc, self._xtts, self._cbx) if w is not None]
+            self._rvc = self._xtts = self._cbx = None
+            self._cbx_loading = self._warming = self._resting = False
+        self.stop()
+        for worker in workers:
+            try:
+                worker.close()
+            except Exception:  # noqa: BLE001 - a worker that already died is gone either way
+                log.info("a voice worker did not close cleanly")
+        self._drop_stream()
+        gc.collect()
+        if voice is not None or workers:
+            log.info("voice unloaded: answers are text only (%d worker(s) closed)", len(workers))
+        return voice is not None or bool(workers)
+
+    def _close_if_off(self) -> None:
+        """A start that was under way when unload() ran: what it brought up goes again."""
+        if self._off:
+            self.unload()
+
+    @property
+    def off(self) -> bool:
+        return self._off
+
+    def note_wake(self) -> None:
+        """Her name was heard: the first sound after it is logged with the time it took (and whether her voice converter
+        had to come back from rest first), so the wait can be read from nori.log."""
+        rvc = getattr(self, "_rvc", None)
+        self._woken = (time.perf_counter(), bool(self._rvc_wanted() and rvc is not None and not rvc.alive))
+
     def warm_up(self) -> None:
         """She was called, or a timer is about to ring: a resting voice comes back now, in the background."""
+        if self._off:
+            return  # answers are text only: nothing to bring back
+        rvc = getattr(self, "_rvc", None)
+        if rvc is not None and not rvc.alive and getattr(self, "_active_dir", None) and not getattr(self, "_swaps", 0):
+            rvc.start_in_background()
+        client = self._cbx
+        if (client is not None and not client.ready_now and not self._cbx_loading and self._cbx_wanted()):
+            self._cbx_loading = True
+            threading.Thread(target=self._start_cbx_quietly, name="dronedesk-chatterbox-warm", daemon=True).start()
         if not self._xtts_wanted() or self._xtts is None or not self._resting or self._warming:
             return
         self._warming = True
@@ -262,14 +548,59 @@ class Speaker:
 
         threading.Thread(target=go, name="dronedesk-xtts-warm", daemon=True).start()
 
+    def follow_chatterbox(self) -> None:
+        """voice.chatterbox changed (a performance tier): a model nothing uses now leaves memory (1.8 GB), a wanted one
+        starts loading in the background. Until it answers, replies go through Piper and her RVC model."""
+        client = self._cbx
+        if not self._cbx_wanted():
+            if client is not None:
+                self._cbx = None
+                client.close()
+                log.info("chatterbox closed: the performance tier does not use it")
+            return
+        if (client is None or not client.ready_now) and not self._cbx_loading:
+            self._cbx_loading = True
+            threading.Thread(target=self._start_cbx_quietly, name="dronedesk-chatterbox-tier", daemon=True).start()
+
     def _start_rvc(self) -> None:
-        if self._rvc is None:
-            logs = data_dir() / "logs"
-            logs.mkdir(exist_ok=True)
-            self._rvc = RvcClient(self.config.rvc_python, self._active_dir, str(APP_DIR),
-                                  self._active_pitch, self.config.rvc_threads, data_dir() / "voice-cache",
-                                  logs / "rvc.log", device=self.config.device)
-        self._rvc.start()
+        with self._rvc_make:
+            if self._rvc is None:
+                logs = data_dir() / "logs"
+                logs.mkdir(exist_ok=True)
+                self._rvc = RvcClient(self.config.rvc_python, self._active_dir, str(APP_DIR),
+                                      self._active_pitch, self.config.rvc_threads, data_dir() / "voice-cache",
+                                      logs / "rvc.log", device=self.config.device)
+            client = self._rvc
+        client.start()
+
+    def _start_rvc_quietly(self) -> None:
+        """The start-up's RVC worker, after hearing is ready. A failure is said once; the next phrase that needs the
+        worker tries again (convert restarts it) and says it again if it still fails."""
+        try:
+            gate = self.start_gate
+            if gate is not None and not gate.wait(START_GATE_TIMEOUT_S):
+                log.warning("recogniser not ready after %.0f s; starting her voice anyway", START_GATE_TIMEOUT_S)
+            if self._off:
+                return
+            started = time.perf_counter()
+            self._start_rvc()
+            log.info("her voice converter took %.1f s to start", time.perf_counter() - started)
+            self._close_if_off()
+        except RvcError as error:
+            log.error("voice converter failed to start: %s", error)
+            self.on_problem(str(error))
+        finally:
+            self._rvc_settled.set()
+
+    def _all_recorded(self, text: str) -> bool:
+        """Is every sentence of this phrase one of her lines recorded ahead of time (so no conversion is needed)?"""
+        folder = self._ready_folder()
+        if folder is None:
+            return False
+        if ready_line(folder, text) is not None:
+            return True
+        sentences = [s for s in _SENTENCE_END.split(text.strip()) if s.strip()]
+        return bool(sentences) and all(ready_line(folder, s) is not None for s in sentences)
 
     def use_voice(self, folder: str | None, pitch: int = 0, xtts_voice: str | None = None) -> None:
         """Follow the active character: her RVC model folder (None: no model, the Piper voice itself) and pitch, and her
@@ -311,7 +642,8 @@ class Speaker:
                     self._rvc.close()
                     self._rvc = None
             elif self._rvc is None:
-                self._start_rvc()
+                if not self._rvc_lazy():
+                    self._start_rvc()
             else:
                 self._rvc.load_model(folder, pitch)
             self._swap_failed = False
@@ -330,7 +662,8 @@ class Speaker:
 
     def use_backend(self, name: str) -> None:
         """Switch between "piper", "rvc" and "xtts" while running. Blocking when it has to load a model."""
-        if name == self.config.backend and (not self._rvc_wanted() or (self._rvc and self._rvc.alive)) and (
+        if name == self.config.backend and (not self._rvc_wanted() or self._rvc_lazy()
+                                            or (self._rvc and self._rvc.alive)) and (
                 not self._xtts_wanted() or (self._xtts and self._xtts.alive)):
             return
         self.stop()
@@ -338,7 +671,7 @@ class Speaker:
         self.config.backend = name
         try:
             check_voice(self.config, self._active_dir)
-            if self._rvc_wanted():
+            if self._rvc_wanted() and not self._rvc_lazy():
                 self._start_rvc()
             elif self._rvc is not None:
                 self._rvc.close()
@@ -403,6 +736,67 @@ class Speaker:
         return ready_line(folder, text) is not None or all(
             ready_line(folder, s) is not None or self._xtts.has(s, self._xtts_voice, speed) for s in split_for_voice(text))
 
+    @staticmethod
+    def recorded_line(drone_id: str, text: str) -> np.ndarray | None:
+        """One of a drone's lines rendered ahead of time, from her own folder (models/voices/<id>/lines_ru or lines_en),
+        whoever is active; None when she has no such recording."""
+        from ..config import MODELS_DIR
+
+        folder = MODELS_DIR / "voices" / drone_id / ("lines_en" if i18n.en() else "lines_ru")
+        if not drone_id or not folder.is_dir():
+            return None
+        audio = ready_line(folder, text)
+        cleaned = clean_for_speech(text)
+        return audio if audio is not None or cleaned == text else ready_line(folder, cleaned)
+
+    def has_recorded(self, drone_id: str, text: str) -> bool:
+        return self.recorded_line(drone_id, text) is not None
+
+    def say_recorded(self, drone_id: str, text: str) -> bool:
+        """Play another drone's recorded line in her own voice (docs/IDEAS_PLAN.md item 9: the drone leaving says
+        goodbye). It replaces whatever was being said; what is said next should be appended behind it. False, and
+        nothing at all is said, when she has no recording of it: no other voice ever reads her words."""
+        audio = self.recorded_line(drone_id, text)
+        if audio is None:
+            return False
+        with self._lock:
+            self._generation += 1
+            generation = self._generation
+        self._clear_audio()
+        try:
+            self._requests.put_nowait((generation, _Recorded(text, audio), self._delivery, True))
+        except queue.Full:
+            return False
+        return True
+
+    def _play_recorded(self, generation: int, item: _Recorded) -> None:
+        """The worker's part of say_recorded: straight from the file to the sound card, at the rate it was rendered."""
+        import time
+
+        completed = True
+        try:
+            self._ensure_stream(RVC_RATE)
+        except Exception:  # noqa: BLE001
+            log.exception("audio output unavailable")
+            self.on_end(False)
+            return
+        self.current_text = item.text
+        self._speaking = True
+        self.on_start()
+        try:
+            with self._buffer_lock:
+                self._buffer = np.concatenate([self._buffer, item.audio * max(0.0, min(1.0, self.config.volume))])
+            while self._pending_samples() > 0 and self._requests.empty():
+                if generation != self._generation or self._closed:
+                    completed = False
+                    break
+                time.sleep(0.02)
+        finally:
+            self._speaking = False
+            self.current_text = ""
+            self.on_level(0.0)
+            self.on_end(completed)
+
     def say_late(self, text: str, append: bool = False) -> None:
         """A timer or an alarm: said even when the voice model has to be loaded for it first."""
         self.say(text, append, late=True)
@@ -435,6 +829,8 @@ class Speaker:
         self._clear_audio()
         if self._xtts is not None:
             self._xtts.cancel()
+        if self._cbx is not None:
+            self._cbx.cancel()
 
     # ------------------------------------------------------------ internals
 
@@ -480,7 +876,38 @@ class Speaker:
         with self._buffer_lock:
             return len(self._buffer)
 
+    def hold(self, on: bool) -> None:
+        """The crash catcher gave up on the voice (on), or the readiness check's Fix starts it again (off). Held, a phrase
+        is shown in the bubble and not said; nothing waits for a voice that keeps failing."""
+        self._held = bool(on)
+
+    @property
+    def held(self) -> bool:
+        return self._held
+
     def _worker(self) -> None:
+        """Serves the queue for the speaker's whole life. An error that escapes a phrase (it used to end this thread, and
+        her voice with it, silently) is reported to the crash catcher and the queue is served again."""
+        import time
+
+        while True:
+            try:
+                self._work()
+                return  # close()
+            except Exception as error:  # noqa: BLE001 - the voice must outlive any one phrase
+                log.exception("the voice worker stopped; serving the queue again")
+                self._speaking = self._taking = False
+                self.current_text = ""
+                for report in (lambda: self.on_end(False), lambda: self.on_crash(f"{type(error).__name__}: {error}")):
+                    try:
+                        report()
+                    except Exception:  # noqa: BLE001
+                        log.exception("telling the app about the voice failed")
+                if self._closed:
+                    return
+                time.sleep(1.0)
+
+    def _work(self) -> None:
         import time
 
         while True:
@@ -488,7 +915,16 @@ class Speaker:
             if request is None or self._closed:
                 return  # close(): the thread ends with the speaker
             generation, text, (pace, pause), late = request
+            if isinstance(text, _Recorded):  # another drone's recorded line (say_recorded): no model, no conversion
+                if generation == self._generation and not self._held:
+                    self._play_recorded(generation, text)
+                continue
+            if self._held:  # the crash catcher gave up on the voice: the words are in the bubble only
+                self.on_end(False)
+                continue
             self._taking = True
+            taken_at = time.perf_counter()  # for the "first audio" line below
+            heard_first = False
             if not self._ready.wait(timeout=300):  # a model on a processor can take minutes on a cold start
                 log.error("voice never became ready; dropping a phrase")
                 self._taking = False
@@ -512,9 +948,16 @@ class Speaker:
                     self._taking = False
                     self.on_end(False)
                     continue
+            recorded = self._rvc_wanted() and self._all_recorded(text)  # plays from disk, no converter needed
+            if self._rvc_wanted() and not recorded and not self._rvc_settled.is_set():
+                log.info("a phrase waits for her voice converter to finish starting")
+                self._rvc_settled.wait(timeout=300)
+                if generation != self._generation:
+                    self._taking = False
+                    continue
             xtts = self._xtts if self._xtts_wanted() else None
             rvc = self._rvc if self._rvc_wanted() else None
-            rate = XTTS_RATE if xtts is not None else RVC_RATE if rvc is not None else voice.config.sample_rate
+            rate = XTTS_RATE if xtts is not None else RVC_RATE if self._rvc_wanted() else voice.config.sample_rate
             try:
                 self._ensure_stream(rate)
             except Exception:  # noqa: BLE001
@@ -527,6 +970,7 @@ class Speaker:
             syn = SynthesisConfig(length_scale=1.0 / max(0.5, min(2.0, self.config.speed * pace)),
                                   volume=max(0.0, min(1.0, self.config.volume)))
             self.current_text = text
+            self._reply_slow = False
             self._speaking = True
             self._taking = False
             self.on_start()
@@ -536,7 +980,12 @@ class Speaker:
                     completed = self._say_xtts(xtts, text, generation, pace, pause)
                     chunks = ()
                 else:
-                    chunks = self._pieces(voice, text, syn, rvc)
+                    if self._cbx_ready():
+                        chunks = self._pieces_cbx(text, rvc, voice, syn)
+                    else:
+                        if self._rvc_wanted() and rvc is None and not recorded:  # Chatterbox did not come: RVC after all
+                            rvc = self._rvc_now()
+                        chunks = self._pieces(voice, text, syn, rvc)
                 # One chunk per sentence: the first sentence plays while the rest is synthesised.
                 for index, (ready, chunk) in enumerate(chunks):
                     if generation != self._generation:
@@ -546,6 +995,8 @@ class Speaker:
                         samples = ready * max(0.0, min(1.0, self.config.volume))
                     else:
                         samples = np.asarray(chunk.audio_float_array, dtype=np.float32)
+                    if ready is None and rvc is None and self._rvc_wanted() and not self._cbx_ready():
+                        rvc = self._rvc_now()  # never a stranger's voice: a sentence that is not recorded waits for hers
                     if ready is None and rvc is not None:
                         samples = rvc.convert(samples, chunk.sample_rate)  # may take a couple of seconds
                         if generation != self._generation:
@@ -555,6 +1006,15 @@ class Speaker:
                         samples = np.concatenate([silence(pause, rate), samples])  # her pause between two sentences
                     with self._buffer_lock:
                         self._buffer = np.concatenate([self._buffer, samples])
+                    if not heard_first:
+                        heard_first = True
+                        waited = time.perf_counter() - taken_at
+                        log.info("first audio of a phrase %.1f s after it was taken (%d chars)", waited, len(text))
+                        woken, self._woken = self._woken, None
+                        if woken is not None and time.perf_counter() - woken[0] < WAKE_TO_SOUND_S:
+                            log.info("first sound %.1f s after her name (voice converter %s)", time.perf_counter() - woken[0],
+                                     "was resting" if woken[1] else "was ready")
+                        self._note_speed(waited > SLOW_REPLY_S or self._reply_slow, ready is not None)
                 # Wait for the audio to drain only when nothing else is queued. Waiting after every
                 # sentence (as before) meant the next one was synthesised - and with the RVC voice
                 # converted, 1-2 s - only after this one had finished playing: a pause at every full stop.
@@ -590,6 +1050,19 @@ class Speaker:
                 self.on_level(0.0)
                 self.on_end(completed)
 
+    def _note_speed(self, slow: bool, stored: bool) -> None:
+        """Remember whether a live reply was slow to start; three slow of the last five -> on_slow (the app says it once).
+        A reply read from disk says nothing about the model's speed."""
+        if stored and not slow:
+            return
+        self._slow_replies = (self._slow_replies + [slow])[-5:]
+        if sum(self._slow_replies) >= 3:
+            self._slow_replies = []
+            try:
+                self.on_slow()
+            except Exception:  # noqa: BLE001 - a suggestion must never stop the voice
+                log.exception("slow-reply notice failed")
+
     def _ready_folder(self) -> Path | None:
         """Where the active drone's English lines rendered ahead of time are: models/voices/<id>/lines_en, for the English
         RVC voice only (the folder of her model is models/rvc/en/<id>)."""
@@ -606,7 +1079,8 @@ class Speaker:
     def _pieces(self, voice, text: str, syn, rvc):
         """(ready audio, None) or (None, Piper chunk), one per sentence. A reply, or a sentence of it, that the drone has on
         disk comes from there; the rest is synthesised as before."""
-        folder = self._ready_folder() if rvc is not None else None
+        # Her recorded lines are in her own voice already: they play while the converter is still starting (rvc None).
+        folder = self._ready_folder() if rvc is not None or self._rvc_wanted() else None
         whole = ready_line(folder, text)
         if folder is None or whole is not None:
             if whole is not None:
@@ -698,6 +1172,8 @@ class Speaker:
             self._xtts.close()
         if self._rvc is not None:
             self._rvc.close()
+        if self._cbx is not None:
+            self._cbx.close()
         if self._stream is not None:
             self._stream.stop()
             self._stream.close()

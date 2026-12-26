@@ -62,12 +62,16 @@ class WorkspaceRules:
         m = re.fullmatch(r"меня зовут\s+(?P<name>.+)", t)
         if m:
             return Call("memory.remember", {"fact": f"пользователя зовут {m.group('name')}"}, intent="memory.remember")
-        if re.fullmatch(r"что ты (?:обо (?:мне )?|про (?:меня )?|о мне )?(?:знаешь|помнишь)(?: обо(?: мне)?| про(?: меня)?)?|что ты запомнила|как меня зовут", t):
+        if re.fullmatch(r"как меня зовут|ты знаешь,? как меня зовут|ты помнишь,? как меня зовут", t):
+            return Call("memory.recall", {"what": "name"}, intent="memory.recall")
+        if re.fullmatch(r"что ты (?:обо (?:мне )?|про (?:меня )?|о мне )?(?:знаешь|помнишь)(?: обо(?: мне)?| про(?: меня)?)?|что ты запомнила", t):
             return Call("memory.recall", intent="memory.recall")
         if re.fullmatch(r"забудь\s+(?:вс[её]|все)(?:\s+(?:обо(?: мне)?|про(?: меня)?|что знаешь|что помнишь))?", t):
             return Call("memory.forget_all", intent="memory.forget_all")
         if re.fullmatch(r"забудь\s+(?:наш\s+|этот\s+)?разговор|очисти\s+(?:историю|разговор|чат)|начн[её]м\s+(?:сначала|заново)|новый разговор", t):
             return Call("assistant.forget_chat", intent="assistant.forget_chat")
+        if re.fullmatch(r"забудь\s+(?:это|об этом|про это)|не запоминай(?:\s+это)?|сотри это", t):
+            return Call("memory.forget_day", intent="memory.forget_day")
         m = re.fullmatch(r"забудь\s+(?:что\s+|про\s+|о том что\s+)(?P<about>.+)", t)
         if m:
             return Call("memory.forget", {"about": m.group("about")}, intent="memory.forget")
@@ -285,7 +289,16 @@ class WorkspaceRules:
                 return Call("keys.press", {"keys": combination}, intent=intent)
         return None
 
+    _COPIED = r"(?:то\s+)?(?:что\s+(?:я\s+)?скопировал\w*|скопированн\w+(?:\s+текст)?|буфер\w*(?:\s+обмена)?|текст\s+из\s+буфера(?:\s+обмена)?)"
+
     def _clipboard(self, t: str) -> Outcome | None:
+        if re.fullmatch(rf"(?:перескажи|кратко перескажи|сократи|о\s+ч[её]м)\s+{self._COPIED}", t):
+            return Call("clipboard.summarize", intent="clipboard.summarize")
+        m = re.fullmatch(rf"переведи\s+{self._COPIED}(?:\s+на\s+(?P<to>английск\w*|русск\w*))?", t)
+        if m:
+            to = m.group("to") or ""
+            return Call("clipboard.translate", {"to": "en" if to.startswith("англ") else "ru"} if to else {},
+                        intent="clipboard.translate")
         if re.fullmatch(r"(?:прочитай|что)\s+(?:в\s+)?(?:буфер\w*(?:\s+обмена)?|скопированное|что скопировано)|что\s+(?:я\s+)?скопировал\w*", t):
             return Call("clipboard.read", intent="clipboard.read")
         m = re.fullmatch(r"скопируй\s+(?:в\s+буфер\s+)?(?:текст|слова|фразу)\s+(?P<text>.+)", t)

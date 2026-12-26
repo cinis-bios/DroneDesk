@@ -123,7 +123,22 @@ user32.ShowWindow.argtypes = (wintypes.HWND, ctypes.c_int)
 user32.SetForegroundWindow.argtypes = (wintypes.HWND,)
 user32.GetWindow.argtypes = (wintypes.HWND, wintypes.UINT)
 user32.GetWindow.restype = wintypes.HWND
+user32.IsIconic.argtypes = (wintypes.HWND,)
 EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+
+SPI_GETCLIENTAREAANIMATION = 0x1042
+
+
+def animations_on() -> bool:
+    """Windows' own "Animation effects" switch (Settings > Accessibility > Visual effects). True when it cannot be read."""
+    flag = wintypes.BOOL(True)
+    try:
+        if user32.SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(flag), 0):
+            return bool(flag.value)
+    except (OSError, AttributeError):
+        pass
+    return True
 
 
 def foreground() -> int:
@@ -154,6 +169,34 @@ def top_windows() -> list[int]:
 
     user32.EnumWindows(EnumWindowsProc(callback), 0)
     return found
+
+
+def _cloaked(hwnd: int) -> bool:
+    """A window Windows keeps but does not show (a suspended Store app): not one a person sees."""
+    try:
+        value = wintypes.DWORD()
+        ctypes.windll.dwmapi.DwmGetWindowAttribute(wintypes.HWND(hwnd), 14, ctypes.byref(value), ctypes.sizeof(value))
+        return bool(value.value)
+    except (AttributeError, OSError):
+        return False
+
+
+def front_window() -> int:
+    """The window the user works in: the one in front, or, when that is one of DroneDesk's own (the chat she was typed
+    to, her bubble), the first of someone else's below it."""
+    import os
+
+    hwnd = foreground()
+    if hwnd and pid_of(hwnd) != os.getpid():
+        return hwnd
+    for other in top_windows():  # top to bottom
+        if pid_of(other) != os.getpid() and not user32.IsIconic(other) and not _cloaked(other):
+            return other
+    return 0
+
+
+def bring_forward(hwnd: int) -> bool:
+    return bool(hwnd) and bool(user32.SetForegroundWindow(hwnd))
 
 
 def close_window(hwnd: int) -> bool:

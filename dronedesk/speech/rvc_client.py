@@ -17,6 +17,7 @@ import os
 import struct
 import subprocess
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,24 @@ log = logging.getLogger("dronedesk.rvc")
 OUT_RATE = 24000
 CACHE_FILES = 400
 PITCH_BIAS = 100  # the pitch travels as an unsigned number (see scripts/rvc_worker.py)
+
+
+_NORMAL, _BELOW_NORMAL = 0x20, 0x4000
+
+
+def set_priority(proc: subprocess.Popen | None, normal: bool) -> None:
+    """Windows only: the worker idles at below-normal so it never slows the recogniser, and runs at normal while she
+    speaks. At below-normal a launching browser took the processor away: 13.9 s to convert 0.7 s of speech on
+    2026-12-20 (nori.log), against ~2 s for 1.5 s measured alone. Failure changes nothing but the speed."""
+    if os.name != "nt" or proc is None or proc.poll() is not None:
+        return
+    try:
+        import ctypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.SetPriorityClass.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+        kernel32.SetPriorityClass(ctypes.c_void_p(int(proc._handle)), _NORMAL if normal else _BELOW_NORMAL)
+    except Exception:  # noqa: BLE001
+        log.debug("could not change the voice worker's priority", exc_info=True)
 
 
 class RvcError(Exception):
@@ -46,6 +65,7 @@ class RvcClient:
         self._lock = threading.Lock()
         self._log_file = None
         self._signature = ""
+        self.last_used = time.monotonic()  # the last phrase it converted, or its start
         if cache_dir is not None:
             cache_dir.mkdir(parents=True, exist_ok=True)
 
@@ -82,6 +102,7 @@ class RvcClient:
             self._kill()
             raise RvcError("Преобразователь голоса не загрузился. Подробности — в журнале rvc.log.")
         self._signature = self._model_signature()
+        self.last_used = time.monotonic()
         log.info("voice worker ready (pid %s)", self._proc.pid)
 
     def close(self) -> None:
@@ -96,6 +117,36 @@ class RvcClient:
                 proc.wait(timeout=3)
             except Exception:  # noqa: BLE001
                 proc.kill()
+
+    def rest(self, idle_s: float) -> bool:
+        """Close the worker when it has converted nothing for `idle_s` seconds: ~1.8 GB back to the computer. Phrases
+        stored on disk still play (no worker is needed for them) and the next new one starts it again. Never waits: if
+        the worker is starting or converting, it is not idle. True when it was closed."""
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            if not self.alive or time.monotonic() - self.last_used < idle_s:
+                return False
+            self._kill()
+        finally:
+            self._lock.release()
+        log.info("voice converter unloaded after %.0f min without a new phrase", idle_s / 60)
+        return True
+
+    def start_in_background(self) -> None:
+        """She was called: a resting worker starts loading now, so the answer does not wait for all of it."""
+        if self.alive:
+            return
+
+        def go() -> None:
+            try:
+                started = time.perf_counter()
+                self.start()
+                log.info("voice converter back in %.1f s", time.perf_counter() - started)
+            except RvcError as error:
+                log.error("voice converter failed to come back: %s", error)  # the phrase that needs it says so
+
+        threading.Thread(target=go, name="dronedesk-rvc-warm", daemon=True).start()
 
     @property
     def alive(self) -> bool:
@@ -143,6 +194,7 @@ class RvcClient:
                 log.warning("voice worker is not running; restarting it")
                 self._start_locked()
             proc = self._proc
+            set_priority(proc, True)
             try:
                 proc.stdin.write(b"RVC1" + struct.pack("<II", rate, len(audio)) + audio.tobytes())
                 proc.stdin.flush()
@@ -157,6 +209,9 @@ class RvcClient:
             except (OSError, struct.error, ValueError) as error:
                 self._kill()  # a half-read answer would corrupt the next one: start fresh next time
                 raise RvcError("Преобразователь голоса перестал отвечать.") from error
+            finally:
+                set_priority(proc, False)
+                self.last_used = time.monotonic()
         self._cache_put(key, out)
         return out
 

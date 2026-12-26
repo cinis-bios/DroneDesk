@@ -41,12 +41,14 @@ def test_each_drone_keeps_her_own_size_and_nothing_is_saved_before_apply():
     d.sizes["mini_v"].setValue(143)  # in steps of five
     assert d.preview.place.scale == 1.0 and d.apply_look.isEnabled()  # she is not the one in the picture
     d.sizes["mini_uzi"].setValue(80)
-    d.player_size.setValue(120)
+    d.player_size.setValue(120)  # on the Player page now, beside its picture: applied with the other pages
     assert d.preview.place.scale == 0.8 and s.ui.sizes == {} and s.media.size == 100
     d.apply_look.click()
     kept = Settings.load()
-    assert (kept.ui.size_of("mini_v"), kept.ui.size_of("mini_uzi"), kept.ui.size_of("mini_n"), kept.media.size) == (145, 80, 100, 120)
+    assert (kept.ui.size_of("mini_v"), kept.ui.size_of("mini_uzi"), kept.ui.size_of("mini_n"), kept.media.size) == (145, 80, 100, 100)
     assert not d.apply_look.isEnabled()
+    d.apply()
+    assert Settings.load().media.size == 120
 
 
 def test_the_preview_keeps_the_corner_or_the_desk():

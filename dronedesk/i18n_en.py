@@ -171,6 +171,10 @@ def G(name: str, conv: Callable[[str], str] = plain) -> Callable[[re.Match[str]]
     return lambda m: conv(m.group(name))
 
 
+_PERIOD_EN = {"за сегодня": "from today", "за вчера": "from yesterday", "за эту неделю": "from this week",
+              "за прошлую неделю": "from last week", "за этот месяц": "from this month", "за прошлый месяц": "from last month"}
+
+
 CATALOG: tuple[Entry, ...] = (
     # ------------------------------------------------ plain results
     _e(r"Готово\.", "Done."), _e(r"Сделано\.", "Done."), _e(r"Выполнено\.", "Done."), _e(r"Сделала\.", "Done."),
@@ -484,8 +488,8 @@ CATALOG: tuple[Entry, ...] = (
     _e(r"Появится, снова начну слушать\.", "When it's back, I'll listen again."),
     _e(r"Модель распознавания речи \(GigaAM\) не установлена\.", "The speech recognition model (GigaAM) isn't installed."),
     _e(r"Модель Qwen3-ASR не установлена \(models/qwen3-asr-17\)\.", "The Qwen3-ASR model isn't installed (models/qwen3-asr-17)."),
-    _e(r"Запустите setup\.bat или поставьте в settings\.json stt\.backend = «gigaam»\.",
-       "Run setup.bat or set stt.backend = “gigaam” in settings.json."),
+    _e(r"Меню трея → «Дополнительно» → «Настроить заново…» поставит её или выберет GigaAM\.",
+       "Tray menu → Advanced → \"Set up again…\" installs it or picks GigaAM."),
     # ------------------------------------------------ Word and Excel (tools/office.py)
     _e(r"Такое название файла нельзя использовать\.", "That file name can't be used."),
     _e(r"Документ «(.+)» уже есть\.", lambda m: f"The document “{m.group(1)}” already exists."),
@@ -516,9 +520,15 @@ CATALOG: tuple[Entry, ...] = (
     _e(r"Открываю «(.+)»\.", lambda m: f"Opening “{m.group(1)}”."),
     _e(r"Не нашла файл «(.+)»\.", lambda m: f"I couldn't find the file “{m.group(1)}”."),
     # ------------------------------------------------ files (tools/productivity_tools.py)
-    _e(r"Не нашла подходящих (файлов|папок)(?: в папке «(.+)»)?\.",
+    _e(r"Не нашла подходящих (файлов|папок)(?: в папке «(.+?)»)?(?: (за сегодня|за вчера|за эту неделю|за прошлую неделю|"
+       r"за этот месяц|за прошлый месяц))?\.",
        lambda m: f"I couldn't find any matching {'files' if m.group(1) == 'файлов' else 'folders'}"
-                 + (f" in {label(m.group(2))}" if m.group(2) else "") + "."),
+                 + (f" in {label(m.group(2))}" if m.group(2) else "")
+                 + (" " + _PERIOD_EN[m.group(3)] if m.group(3) else "") + "."),
+    _e(r"Показываю (.+) в папке\.", lambda m: f"Showing {m.group(1)} in its folder."),
+    _e(r"Не знаю, какой файл показать: сначала найдите его\.", "I don't know which file to show: find it first."),
+    _e(r"Этот файл вне разрешённых папок: показывать его я не буду\.", "That file is outside the allowed folders: I won't show it."),
+    _e(r"Не получилось открыть папку\.", "I couldn't open the folder."),
     _e(r"Нашла несколько: (.+)\. Какой\?", lambda m: f"I found several: {m.group(1)}. Which one?"),
     _e(r"Нашла несколько: (.+)\.", lambda m: f"I found several: {m.group(1)}."), _e(r"Какой\?", "Which one?"),
     _e(r"Нашла(?: в папке «(.+?)»)?: (.+) \(изменён (\d{1,2})\.(\d{2}) в (\d{1,2}:\d{2})\)\.",
@@ -582,6 +592,35 @@ CATALOG: tuple[Entry, ...] = (
     _e(r"(.+) пустой\.", lambda m: None if i18n.has_russian(m.group(1)) else f"{m.group(1)} is empty."),
     _e(r"Кратко: (.+)", lambda m: f"In short: {m.group(1)}" if not i18n.has_russian(m.group(1)) else None),
     _e(r"Пересказала только начало: документ длинный\.", "I summarised only the beginning: the document is long."),
+    _e(r"Пересказала только начало: текст длинный\.", "I summarised only the beginning: the text is long."),
+    # ------------------------------------------------ focus mode (tools/focus_tools.py)
+    _e(r"Фокус на (\d+) минут\w*\. Молчу и не отвлекаю\.(?: Перерыв через (\d+) минут\w*\.)?",
+       lambda m: f"Focus for {m.group(1)} minutes. I'll keep quiet." + (f" A break in {m.group(2)} minutes." if m.group(2) else "")),
+    _e(r"Фокус и так выключен\.", "Focus mode is already off."),
+    _e(r"Тихий режим включён\.", "Quiet mode is on."),
+    # ------------------------------------------------ remembers your day (days.py)
+    _e(r"Я ничего не записывала только что\.", "I haven't noted anything just now."),
+    # ------------------------------------------------ what was that song (tools/media.py, media/history.py)
+    _e(r"Я пока не помню, что играло\.", "I don't remember anything playing yet."),
+    # ------------------------------------------------ mood lists (media/moods.py)
+    _e(r"Включаю спокойное из твоей музыки\.", "Playing something calm from your music."),
+    _e(r"Включаю энергичное из твоей музыки\.", "Playing something energetic from your music."),
+    _e(r"Подбор музыки по настроению сейчас выключен\.", "Picking music by mood is off right now."),
+    _e(r"Ещё слушаю твою музыку: разобрала (\d+) из (\d+)\. Попробуй чуть позже\.",
+       lambda m: f"I'm still listening through your music: {m.group(1)} of {m.group(2)} done. Try again a bit later."),
+    _e(r"Мало своей музыки, чтобы выбрать по настроению: нужно хотя бы шесть песен в папках с музыкой\.",
+       "Not enough of your own music to pick by mood: it takes at least six songs in your music folders."),
+    _e(r"До этого играла «(.+?)»(?:, (.+?))? \(в (\d{1,2}:\d{2})\)\.",
+       lambda m: f"Before that it was “{m.group(1)}”" + (f" by {m.group(2)}" if m.group(2) else "") + f" (at {clk(m.group(3))})."),
+    _e(r"Недавно играли: (.+)\.", lambda m: "Recently played: " + m.group(1).replace("«", "“").replace("»", "”") + "."),
+    _e(r"Фокус выключен\. Прошло (\d+) минут\w*\.", lambda m: f"Focus mode is off. {m.group(1)} min went by."),
+    _e(r"Фокус сейчас выключен\.", "Focus mode is off right now."),
+    _e(r"До конца фокуса (\d+) минут\w*\.", lambda m: f"{m.group(1)} min of focus left."),
+    _e(r"Перевод: (.+)", lambda m: f"Translation: {m.group(1)}"),  # the user's own text, in whichever language it went
+    _e(r"Перевела только начало: текст длинный\.", "I translated only the beginning: the text is long."),
+    _e(r"Переводить нечего\.", "There's nothing to translate."),
+    _e(r"Локальная модель недоступна: перевести не получится\.", "The local model isn't available, so I can't translate it."),
+    _e(r"Модель не смогла перевести этот текст\.", "The model couldn't translate this text."),
     _e(r"Сохранила выводы в «(.+)», папка (.+)\.", lambda m: f"Saved the conclusions to “{m.group(1)}”, folder {label(m.group(2))}."),
     _e(r"Заменила (\d+) раз в самом документе\.", lambda m: f"Replaced {_times(m.group(1))} in the document itself."),
     _e(r"Заменила (\d+) раз в копии «(.+)»\.", lambda m: f"Replaced {_times(m.group(1))} in the copy “{m.group(2)}”."),
@@ -628,6 +667,13 @@ CATALOG: tuple[Entry, ...] = (
     _e(r"Скажите, какое: «отмени напоминание про …»\.", "Say which one: “cancel the reminder about …”."),
     _e(r"За это время напоминания не срабатывали\.", "No reminders went off in that time."),
     _e(r"Сработало напоминаний: (\d+), выполнено: (\d+)\.", lambda m: f"Reminders that went off: {m.group(1)}, done: {m.group(2)}."),
+    # the morning brief (briefing.morning)
+    _e(r"Доброе утро\.", "Good morning."),
+    _e(r"Сегодня в планах: (.+?)(?: и ещё (\d+))?\.",
+       lambda m: f"Today's plan: {items(m.group(1))}" + (f", and {m.group(2)} more." if m.group(2) else ".")),
+    _e(r"Открытых задач: (\d+), первая — (.+)\.", lambda m: f"Open tasks: {m.group(1)}, the first is {m.group(2)}."),
+    _e(r"Одна открытая задача: (.+)\.", lambda m: f"One open task: {m.group(1)}."),
+    _e(r"Просрочено напоминаний: (\d+)\.", lambda m: f"Overdue reminders: {m.group(1)}."),
     _e(r"(Сегодня|Завтра|\d{2}\.\d{2}) ничего не запланировано, открытых задач нет\.",
        lambda m: f"{_dayname(m.group(1))}: nothing planned, no open tasks."),
     _e(r"(Сегодня|Завтра|\d{2}\.\d{2}) — (.+)\.", lambda m: f"{_dayname(m.group(1))}: {_briefing(m.group(2))}."),

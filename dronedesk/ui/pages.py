@@ -24,7 +24,7 @@ from .live import Dot, DroneCard, Hub, LevelMeter, Picture, Portrait, figure, la
 from .utility_motion import PageSwap, reveal, touchable
 from .widgets import SectionList, Switch
 
-QUIET = "#9a93ad"  # the dot of something that is simply not connected
+QUIET = design.QUIET  # the dot of something that is simply not connected
 
 
 def _polish(widget: QWidget) -> None:
@@ -159,7 +159,7 @@ class DronesPage(QWidget):
             card.setChecked(key == character_id)
         colour = accent_for(character_id)
         self.portrait.show_drone(self.images.get(character_id), colour, c.display_name)
-        self.bar.setStyleSheet(f"background: {colour}; border-radius: 2px;")
+        self.bar.setStyleSheet(design.tint_sheet(f"background: {colour}; border-radius: 2px;"))
         self.name.setText(c.display_name)
         mine = character_id == now
         self.role.setText(T("Сейчас с вами", "Current companion") if mine else T("Можно выбрать", "Available"))
@@ -188,16 +188,57 @@ class DronesPage(QWidget):
 
 # ------------------------------------------------------------------ the commands
 
-_ICONS = ("folder", "video", "volume", "timer", "calendar", "note", "memory", "document", "cloud", "edit", "computer", "sums", "person", "chat")
-_AT_ONCE = {0, 1, 2, 3, 10, 11, 12}  # the categories whose examples can simply be run
+# Each group of the catalog (ui/help_dialog.py), by its name in either language: its icon, and whether its examples can
+# simply be run. By name, not by place: a group added in the middle must not move the others' icons and rules.
+_GROUPS = {
+    ("Программы и сайты", "Programs and sites"): ("folder", True),
+    ("Музыка и видео", "Music and video"): ("video", True),
+    ("Звук и экран", "Sound and screen"): ("volume", True),
+    ("Таймеры", "Timers"): ("timer", True),
+    ("Фокус", "Focus"): ("timer", True),
+    ("Расписание", "Schedule"): ("calendar", False),
+    ("Файлы", "Files"): ("search", False),
+    ("Заметки и задачи", "Notes and tasks"): ("note", False),
+    ("Память", "Memory"): ("memory", False),
+    ("Word и Excel", "Word and Excel"): ("document", False),
+    ("Google",): ("cloud", False),
+    ("Правка и окна", "Editing and windows"): ("edit", False),
+    ("Экран", "Screen"): ("computer", False),  # "нажми кнопку сохранить" acts on whatever window is in front
+    ("Компьютер", "Computer"): ("settings", True),
+    ("Счёт", "Sums"): ("sums", True),
+    ("Сама она", "Herself"): ("person", True),
+    ("Разговор", "Conversation"): ("chat", False),
+    ("Мои команды", "My commands"): ("list", True),  # the user's own: made to be run
+}
+_LOOK = {name: look for names, look in _GROUPS.items() for name in names}
+MINE = -1  # the category of the user's own commands on the Commands page
+
+
+def group_look(name: str) -> tuple[str, bool]:
+    """(icon, its examples run at once) of a group of the catalog; an unknown group gets a plain icon and is not run."""
+    return _LOOK.get(name, ("list", False))
+
+
+def _group_name(category) -> str:
+    if isinstance(category, str):
+        return category
+    if category == MINE:
+        return T("Мои команды", "My commands")
+    from ..capabilities import catalog
+
+    groups = catalog()
+    return groups[category][0] if 0 <= category < len(groups) else ""
 _ASKS = re.compile(r"^(?:что|какие|когда|сколько|прочитай|открой|read|what|when|open|how)\b", re.I)
 _OWN_WORDS = re.compile(r"…|^(?:напомни|remind|создай|create|запомни|remember)\b", re.I)  # an example of the user's own words
 
 
-def runs_at_once(category: int, phrase: str) -> bool:
+def runs_at_once(category, phrase: str) -> bool:
     """Can the example be run as it stands? A sample note or meeting must not end up in the user's lists: those go to the
-    command field, to be changed first."""
-    return not _OWN_WORDS.search(phrase) and (category in _AT_ONCE or bool(_ASKS.search(phrase)))
+    command field, to be changed first. `category`: the group's place in the catalog or its name; the user's own
+    commands (MINE) always run."""
+    if category == MINE:
+        return True
+    return not _OWN_WORDS.search(phrase) and (group_look(_group_name(category))[1] or bool(_ASKS.search(phrase)))
 
 
 class _Phrase(QFrame):
@@ -214,7 +255,7 @@ class _Phrase(QFrame):
         row.setContentsMargins(16, 0, 8, 0)
         row.setSpacing(12)
         icon = QLabel()
-        icon.setPixmap(glyph_pixmap(_ICONS[category % len(_ICONS)], design.TEXT, 19))
+        icon.setPixmap(glyph_pixmap(group_look(_group_name(category))[0], design.TEXT, 19))
         row.addWidget(icon)
         words = label(T(f"«{phrase}»", f"“{phrase}”"), "spoken")
         words.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -273,7 +314,7 @@ class CommandsPage(QWidget):
         self.categories.setIconSize(QSize(18, 18))
         self.categories.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.categories.setAccessibleName(T("Категории", "Categories"))
-        for name, icon in ((T("Все команды", "All commands"), "grid"), *((n, _ICONS[i % len(_ICONS)]) for i, (n, _e) in enumerate(self.catalog))):
+        for name, icon in ((T("Все команды", "All commands"), "grid"), *((n, group_look(n)[0]) for n, _e in self.catalog)):
             item = QListWidgetItem(glyph_icon(icon, size=18), name)
             item.setSizeHint(QSize(0, 37))
             item.setToolTip(name)
@@ -340,10 +381,17 @@ class CommandsPage(QWidget):
         words = self.search.text().casefold().split()
         picked = self.categories.currentRow() - 1
         found = []
+        if picked < 0:
+            mine = [(MINE, phrase) for phrase in self._mine() if all(w in phrase.casefold() for w in words)]
+            if mine:  # the user's own commands first: what they made is what they say most
+                found.append((T("Мои команды", "My commands"), mine))
         if picked < 0 and not words:
-            quick = ((0, "open the downloads folder"), (3, "set a timer for 5 minutes"), (5, "read my notes")) if i18n.en() else (
-                (0, "открой папку загрузок"), (3, "поставь таймер на 5 минут"), (5, "прочитай заметки"))
-            found.append((T("Частые действия", "Quick actions"), list(quick)))
+            place = {name: i for i, (name, _e) in enumerate(self.catalog)}
+            quick = (("Programs and sites", "open the downloads folder"), ("Timers", "set a timer for 5 minutes"),
+                     ("Notes and tasks", "read my notes")) if i18n.en() else (
+                ("Программы и сайты", "открой папку загрузок"), ("Таймеры", "поставь таймер на 5 минут"),
+                ("Заметки и задачи", "прочитай заметки"))
+            found.append((T("Частые действия", "Quick actions"), [(place[g], p) for g, p in quick if g in place]))
         for i, (name, examples) in enumerate(self.catalog):
             if picked >= 0 and i != picked and not words:  # a search looks everywhere
                 continue
@@ -351,6 +399,12 @@ class CommandsPage(QWidget):
             if hits:
                 found.append((name, hits))
         return found
+
+    def _mine(self) -> list[str]:
+        try:
+            return [str(p) for p in self.hub.custom() if str(p).strip()]
+        except Exception:  # noqa: BLE001 - the page shows the catalog without them rather than nothing
+            return []
 
     def _open_category(self, row: int) -> None:
         swap, down = PageSwap.of(self.scroll), row > self._category
@@ -371,6 +425,9 @@ class CommandsPage(QWidget):
             column.addWidget(label(name, "groupTitle"))
             column.addWidget(line(strong=True))
             for category, phrase in phrases:
+                if " — " in phrase:  # "Esc два раза — стоп": a key to press, not a phrase to run
+                    column.addWidget(label(phrase, note=True))
+                    continue
                 row = _Phrase(self, category, phrase)
                 self.rows.append(row)
                 column.addWidget(row)
@@ -422,16 +479,20 @@ class CommandsPage(QWidget):
                     continue
                 frame = QFrame()
                 frame.setObjectName("phrase")
-                frame.setFixedHeight(42)
+                frame.setFixedHeight(50)
                 row = QHBoxLayout(frame)
                 row.setContentsMargins(12, 0, 10, 0)
-                row.setSpacing(9)
+                row.setSpacing(10)
                 dot, state = Dot(), label(note=True)
                 title_ = label(connector_title(connector).removeprefix("Google "))
                 title_.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+                words = QVBoxLayout()  # the name over its state: in Russian both on one line no longer fit 256 px
+                words.setContentsMargins(0, 0, 0, 0)
+                words.setSpacing(0)
+                words.addWidget(title_)
+                words.addWidget(state)
                 row.addWidget(dot)
-                row.addWidget(title_, 1)
-                row.addWidget(state)
+                row.addLayout(words, 1)
                 self.states.append((name, dot, state))
                 column.addWidget(frame)
         column.addSpacing(8)
@@ -445,6 +506,11 @@ class CommandsPage(QWidget):
         column.addStretch(1)
         self.refresh_connections()
         return box
+
+    def phrase_count(self) -> int:
+        """How many example phrases the page lists: the number beside Commands in the sidebar."""
+        listed = sum(len([x for x in phrases.split(" · ") if x.strip() and " — " not in x]) for _title, phrases in self.catalog)
+        return listed + len(self._mine())
 
     def refresh_connections(self) -> None:
         for name, dot, state in self.states:

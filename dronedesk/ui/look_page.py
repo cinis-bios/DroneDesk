@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor, QGuiApplication, QLinearGradient, QPainter, QP
 from PySide6.QtWidgets import QPushButton, QSizePolicy, QWidget
 
 from ..i18n import T
-from . import dialogs
+from . import design, dialogs
 from .utility_motion import SETTLE, Track
 from .placement import Area, anchored, area_for, clamped, corner, corner_at, reach, standing
 
@@ -256,7 +256,7 @@ class DesktopPreview(QWidget):
             shape.addRoundedRect(whole, 9, 9)
             p.save()
             p.setClipPath(shape)
-            p.fillRect(whole, QColor("#1d1a2b"))  # what is not usable: the taskbar
+            p.fillRect(whole, QColor(design.tinted("#1d1a2b")))  # what is not usable: the taskbar
             p.setClipRect(free, Qt.IntersectClip)
             self._wallpaper(p, free)
             p.restore()
@@ -275,14 +275,14 @@ class DesktopPreview(QWidget):
         shown = (self.way.value.x(), self.way.value.y())
         self._draw_her(p, shown)
         if self.hasFocus() or self._grip is not None or self.place.picture.isNull():
-            p.setPen(QPen(QColor("#ffffff"), 1.3, Qt.DashLine))
+            p.setPen(QPen(QColor(design.tinted("#ffffff")), 1.3, Qt.DashLine))
             p.setBrush(Qt.NoBrush)
             p.drawRoundedRect(self._her_rect(shown).adjusted(-2, -2, 2, 2), 4, 4)
 
     @staticmethod
     def _wallpaper(p: QPainter, r: QRectF) -> None:
         """A quiet desktop: three soft waves, so that the preview reads as a screen and not as an empty box."""
-        p.fillRect(r, QColor("#3f3b55"))
+        p.fillRect(r, QColor(design.tinted("#3f3b55")))
         p.setPen(Qt.NoPen)
 
         def at(x: float, y: float) -> QPointF:
@@ -300,7 +300,7 @@ class DesktopPreview(QWidget):
             wave.closeSubpath()
             fade = QLinearGradient(wave.boundingRect().topLeft(), wave.boundingRect().bottomRight())
             fade.setColorAt(0, QColor(light))
-            fade.setColorAt(1, QColor("#3f3b55"))
+            fade.setColorAt(1, QColor(design.tinted("#3f3b55")))
             p.setBrush(fade)
             p.drawPath(wave)
 

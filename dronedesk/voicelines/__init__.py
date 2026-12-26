@@ -78,10 +78,20 @@ CATEGORIES: dict[str, str] = {
     "rare": "replace",  # once in a long while, instead of "Готово."
     "report_end": "tail",  # after the day's summary
     "usage_week": "lead",  # before the weekly count of what was opened (only when the count is switched on)
+    "glance": "whole",  # a window title says a game or a video started (docs/IDEAS_PLAN.md item 10): "glance@game"
     "shift_start": "whole", "shift_end": "whole",  # J's working day
     "switch_spam": "whole",  # chosen again after many switches in a few minutes
     "switch_back": "whole",  # chosen again soon after she was left
     "switch_midwork": "whole",  # chosen in the middle of the work
+    # docs/V3_PLAN.md Part F (voicelines/v3.py): the assistant's own sentence is always kept whole
+    "always_on": "tail",  # after "ответ «всегда»": she will not ask about that again
+    "rules_locked": "lead",  # before "Правила становятся мягче только в окне настроек…"
+    "journal": "lead",  # before the day's summary from the activity log
+    "memory_review": "lead",  # before "Я помню N вещей…"
+    "watch_set": "tail",  # after "Хорошо, скажу, когда…" / "Хорошо, каждые 10 минут…"
+    "watch_fired": "lead",  # before "Новый файл в папке «Загрузки»: …"
+    "watch_stopped": "tail",  # after "Готово, больше не слежу…"
+    "phone_sent": "tail",  # after "Спросила на телефоне." (the question went to the phone)
 }
 
 SLOTS = {"app_launch": "{label}", "web_search": "{where}"}
@@ -102,6 +112,8 @@ def lines_for(character_id: str, lang: str = "ru") -> dict[str, tuple[str, ...]]
             merged = {k: tuple(v) for k, v in module.LINES.items()}
             for k, v in importlib.import_module(f"{__name__}.en_hidden").LINES.get(character_id, {}).items():
                 merged[k] = merged.get(k, ()) + tuple(line for line in v if line not in merged.get(k, ()))
+            for k, v in importlib.import_module(f"{__name__}.v3").EN_LINES.get(character_id, {}).items():
+                merged[k] = merged.get(k, ()) + tuple(line for line in v if line not in merged.get(k, ()))
             _cache[key] = merged
         return _cache[key]
     if character_id not in _cache:
@@ -109,7 +121,7 @@ def lines_for(character_id: str, lang: str = "ru") -> dict[str, tuple[str, ...]]
             return {}
         module = importlib.import_module(f"{__name__}.{character_id}")
         merged: dict[str, tuple[str, ...]] = {k: tuple(v) for k, v in module.LINES.items()}
-        for extra in ("work", "hidden"):  # more lines for a category add to hers, never replace them
+        for extra in ("work", "hidden", "v3"):  # more lines for a category add to hers, never replace them
             for k, v in importlib.import_module(f"{__name__}.{extra}").LINES.get(character_id, {}).items():
                 merged[k] = merged.get(k, ()) + tuple(line for line in v if line not in merged.get(k, ()))
         _cache[character_id] = merged
@@ -117,5 +129,5 @@ def lines_for(character_id: str, lang: str = "ru") -> dict[str, tuple[str, ...]]
 
 
 def base(category: str) -> str:
-    """"avatar_switch@n" -> "avatar_switch"."""
-    return category.split("@", 1)[0]
+    """"avatar_switch@n" -> "avatar_switch"; a mood-tagged variant, "success~warm" -> "success" (reactions.LastingMood)."""
+    return category.split("@", 1)[0].split("~", 1)[0]

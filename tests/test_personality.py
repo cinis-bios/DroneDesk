@@ -461,3 +461,26 @@ def test_the_model_and_the_command_engine_still_get_ordinary_commands(world):
     say(world, "uzi", "открой телеграм пожалуйста")
     assert ran[-1] == ("open", "tg") and ai.calls == []
 
+
+
+def test_small_talk_typed_while_she_sleeps_is_said_aloud(world):
+    """Found 2026-12-20 driving the real app: "who are you?" typed while she slept was shown but never said."""
+    assistant, _ran, speaker, _ui, ai, clock = world
+    assistant.set_character(BY_ID["uzi"])
+    assistant.sleep()
+    before = len(speaker.said)
+    clock.now += 30
+    assistant.submit("ты кто")
+    assert len(speaker.said) == before + 1 and speaker.said[-1] in lines_for("uzi")["who"]
+    assert ai.calls == []
+
+
+def test_put_to_sleep_while_a_command_runs_she_stays_quiet(world):
+    assistant, _ran, speaker, _ui, _ai, _clock = world
+    before = len(speaker.said)
+    from dronedesk.assistant import State
+    assistant._mine.began_asleep = False
+    assistant.state = State.SLEEPING  # what a sleep in the middle leaves behind
+    from dronedesk.tools.base import Result
+    assistant._finish(Result.done("Готово."))
+    assert len(speaker.said) == before

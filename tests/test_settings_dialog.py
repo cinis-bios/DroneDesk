@@ -92,10 +92,11 @@ def test_windows_take_the_active_drones_colour_and_keep_the_default_otherwise():
     try:
         assert dialogs.style() == dialogs.STYLE and dialogs.ACCENT in dialogs.menu_style()
         dialogs.set_accent("#F2C230")
-        assert dialogs.accent() == "#f2c230"
-        assert "#f2c230" in dialogs.style() and dialogs.ACCENT not in dialogs.style() and "#f2c230" in dialogs.menu_style()
+        ink = dialogs.ink_of("#f2c230")  # her colour, darkened until it reads on the grey windows
+        assert dialogs.accent() == ink and ink != "#f2c230"
+        assert ink in dialogs.style() and dialogs.ACCENT not in dialogs.style() and ink in dialogs.menu_style()
         dialogs.set_accent("yellow")  # not a colour code: ignored, never a broken style sheet
-        assert dialogs.accent() == "#f2c230"
+        assert dialogs.accent() == ink
     finally:
         dialogs.set_accent(dialogs.ACCENT)
 
@@ -123,7 +124,7 @@ def test_her_name_in_the_bubble_is_in_her_colour_but_meanings_keep_theirs():
     bubble.kind = "reply"
     assert bubble._tone() == ACCENT["reply"]  # no drone's colour known yet
     bubble.set_accent("#f2c230")
-    assert bubble._tone() != ACCENT["reply"] and bubble._tone().red() > 200
+    assert bubble._tone() != ACCENT["reply"] and bubble._tone().name() == __import__("dronedesk.ui.dialogs", fromlist=["x"]).ink_of("#f2c230")
     for kind in ("error", "success", "heard", "diag"):
         bubble.kind = kind
         assert bubble._tone() == ACCENT[kind], kind
@@ -132,7 +133,7 @@ def test_her_name_in_the_bubble_is_in_her_colour_but_meanings_keep_theirs():
 def test_settings_are_in_sections_and_every_setting_explains_itself(tmp_path, monkeypatch):
     monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     d = dialog(Settings())
-    assert d.sections.count() == d.pages.count() >= 8
+    assert d.sections.count() == d.pages.count() >= 6  # Voice, Calendar and Battery are parts of other pages
     d.sections.setCurrentRow(3)
     assert d.pages.currentIndex() == 3
     assert dialog(Settings()).sections.currentRow() == 3  # the section opened last is the one opened next
@@ -150,7 +151,10 @@ def test_the_search_leaves_only_what_matches_and_says_when_nothing_does(tmp_path
     d.search.setText("ъъъ")
     assert not d.nothing.isHidden() and all(d.sections.item(i).isHidden() for i in range(d.sections.count()))
     d.search.setText("")
-    assert d.nothing.isHidden() and not any(row.isHidden() for p, row, _w in d._rows if p != d._look_index)
+    other_side = set(d._backend_rows[1])  # the agent's Cloud rows stay hidden while Local is chosen
+    assert d.nothing.isHidden() and not any(row.isHidden() for p, row, _w in d._rows
+                                            if p != d._look_index and row not in other_side)
+    assert all(row.isHidden() for row in other_side)
 
 
 def test_restoring_a_page_touches_only_that_page_and_saves_nothing(tmp_path, monkeypatch):

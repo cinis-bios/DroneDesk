@@ -31,6 +31,7 @@ class TrayState:
     hotkey: str  # as on the keys: "Ctrl+Alt+N"
     quiet: bool
     player: bool  # the player is on the screen
+    io: str = ""  # how the user talks and how she answers, in words ("Голос и текст → Голосом"); "" hides the row
 
     @property
     def sleeping(self) -> bool:
@@ -62,7 +63,7 @@ class _Row(QPushButton):
         super().paintEvent(event)
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(QPen(QColor(dialogs.DIM), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setPen(QPen(QColor(design.tinted(dialogs.DIM, dialogs.hue())), 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         x, y = self.width() - 19 + self.nudge.value, self.height() / 2
         p.drawPolyline([QPointF(x, y - 4), QPointF(x + 4, y), QPointF(x, y + 4)])
 
@@ -77,6 +78,7 @@ class TrayPopup(QWidget):
         self.setObjectName("trayPopup")
         self._read, self._actions, self._drones, self._more = read, actions, drones, more
         self._accent = ""
+        self._hotkey = ""
         self._entry = Track(self, 1.0, self.setWindowOpacity)
         self._rise = Track(self, QPointF(), lambda at: self.move(at.toPoint()))
         self.setFixedWidth(self.WIDTH)
@@ -136,16 +138,19 @@ class TrayPopup(QWidget):
         outer.addWidget(under)
 
         self.drone = _Row(T("Сменить дрона", "Switch drone"))
+        self.modes = _Row("")  # the quick switch of docs/V3_PLAN.md Part A: how you talk, how she answers
+        self.modes.setToolTip(T("Как я говорю и как она отвечает: голосом, текстом или и так и так.",
+                                "How you talk to her and how she answers: voice, text or both."))
         self.settings = _Row(T("Настройки", "Settings"))
         self.more = _Row(T("Ещё…", "More…"))
         rows = QVBoxLayout()
         rows.setSpacing(1)
-        for row in (self.drone, self.settings, self.more):
+        for row in (self.drone, self.modes, self.settings, self.more):
             row.setFixedHeight(34)
             rows.addWidget(row)
         outer.addLayout(rows)
 
-        for button in (self.listen, self.type, self.player, self.sleep, self.drone, self.settings, self.more):
+        for button in (self.listen, self.type, self.player, self.sleep, self.drone, self.modes, self.settings, self.more):
             button.setAutoDefault(True)  # Enter presses the focused button, as Space does
             button.setCursor(Qt.PointingHandCursor)
         self.listen.clicked.connect(lambda: self._leave("listen"))
@@ -155,10 +160,17 @@ class TrayPopup(QWidget):
         self.player.clicked.connect(lambda: (self._actions["player"](), self.refresh()))
         self.sleep.clicked.connect(lambda: (self._actions["sleep"](), self.refresh()))
         self.drone.clicked.connect(lambda: self._open_list(self._drones, self.drone))
+        self.modes.clicked.connect(lambda: "modes" in self._actions and self._open_list(self._actions["modes"](), self.modes))
         self.more.clicked.connect(lambda: self._open_list(self._more, self.more))
         QGuiApplication.instance().applicationStateChanged.connect(self._app_state)
         touchable(self)
         self.refresh()
+        dialogs.follow_accent(self, TrayPopup._follow)  # a drone picked here re-colours the popup at once (IDEAS_PLAN item 16)
+
+    def _follow(self, _colour: str) -> None:
+        if self._hotkey:
+            self._dress(self._hotkey)
+            self.update()
 
     @staticmethod
     def _line() -> QFrame:
@@ -177,25 +189,34 @@ class TrayPopup(QWidget):
         if state_text != self.state.text():
             self.state.setText(state_text)
             reveal(self.state)
-        self.dot.setStyleSheet(f"background: {state_colour(now.state)}; border-radius: 5px;")
+        self.dot.setStyleSheet(design.tint_sheet(f"background: {state_colour(now.state)}; border-radius: 5px;", dialogs.hue()))
         self.quiet.setChecked(now.quiet)
+        self.modes.setVisible(bool(now.io) and "modes" in self._actions)
+        self.modes.setText(now.io)
         self.player.setText(T("Скрыть плеер", "Hide player") if now.player else T("Показать плеер", "Show player"))
         self.sleep.setText(T("Проснуться", "Wake up") if now.sleeping else T("Спать", "Sleep"))
+        primary = bool(now.sleeping)  # asleep, waking her is the one thing to do here: it looks like the button it is
+        if self.sleep.property("primary") != primary:
+            self.sleep.setProperty("primary", primary)
+            self.sleep.setObjectName("" if primary else "plain")
+            self.sleep.style().unpolish(self.sleep)
+            self.sleep.style().polish(self.sleep)
 
     def _dress(self, hotkey: str) -> None:
         """Colours of the active drone and the keys of the shortcut: made again only when one of them changed."""
-        accent = dialogs.accent()
+        accent, hue = dialogs.accent(), dialogs.hue()
+        self._hotkey = hotkey
         if self._accent == accent + hotkey:
             return
         self._accent = accent + hotkey
-        fill, words = filled(accent)
+        fill, words = design.RAIL, design.RAIL_INK  # the main button is graphite, as in the reference
         while self._keys.count():
             item = self._keys.takeAt(0)
             if item.widget() is not None:
                 item.widget().deleteLater()
         title = QLabel(T("Слушать", "Listen"))
         title.setAttribute(Qt.WA_TransparentForMouseEvents)
-        title.setStyleSheet(f"color: {words}; font-size: 13pt; font-weight: 600; background: transparent;")
+        title.setStyleSheet(design.tint_sheet(f"color: {words}; font-size: 13pt; font-weight: 600; background: transparent;", hue))
         self._keys.addWidget(title)
         self._keys.addStretch(1)
         edge = QColor(words)
@@ -204,15 +225,15 @@ class TrayPopup(QWidget):
             if i:
                 plus = QLabel("+")
                 plus.setAttribute(Qt.WA_TransparentForMouseEvents)
-                plus.setStyleSheet(f"color: {words}; background: transparent;")
+                plus.setStyleSheet(design.tint_sheet(f"color: {words}; background: transparent;", hue))
                 self._keys.addWidget(plus)
             cap.setFixedHeight(24)
             self._keys.addWidget(cap, 0, Qt.AlignVCenter)
         self.listen.setAccessibleName(T(f"Слушать, {hotkey}", f"Listen, {hotkey}"))
         hover = QColor(fill).lighter(112).name()
         tint = QColor(accent).getRgbF()
-        edge_ink = QColor.fromRgbF(*(0.35 * a + 0.65 * b for a, b in zip(tint[:3], QColor(dialogs.BG).getRgbF()[:3]))).name()
-        self.setStyleSheet(f"""
+        edge_ink = QColor.fromRgbF(*(0.35 * a + 0.65 * b for a, b in zip(tint[:3], QColor(design.tinted(dialogs.BG, hue)).getRgbF()[:3]))).name()
+        self.setStyleSheet(design.tint_sheet(f"""
             QLabel {{ color: {dialogs.TEXT}; font-size: 10pt; background: transparent; }}
             QLabel#droneName {{ font-size: 18pt; font-weight: 600; }}
             QLabel#droneState {{ font-size: 12pt; }}
@@ -229,19 +250,21 @@ class TrayPopup(QWidget):
             QPushButton#plain:focus {{ border: 1px solid {accent}; }}
             QPushButton#listen:hover {{ background: {hover}; border-color: {hover}; }}
             QPushButton#listen:focus {{ border: 2px solid {dialogs.TEXT}; }}
+            QPushButton[primary="true"] {{ background: {fill}; color: {words}; border: 1px solid {fill}; font-weight: 600; }}
+            QPushButton[primary="true"]:hover {{ background: {hover}; border-color: {hover}; }}
             QPushButton#typeCommand {{ background: transparent; font-size: 12pt; }}
             QPushButton#typeCommand:hover {{ background: {dialogs.BUTTON}; }}
             QPushButton[row="true"] {{ background: transparent; border: 1px solid transparent; text-align: left; padding: 4px 12px 4px 5px; font-size: 12pt; }}
             QPushButton[row="true"]:hover {{ background: {dialogs.BUTTON}; }}
             QPushButton[row="true"]:focus {{ border: 1px solid {accent}; background: {dialogs.BUTTON}; }}
             QToolTip {{ background: {dialogs.RAISED}; color: {dialogs.TEXT}; border: 1px solid {dialogs.EDGE}; padding: 4px 6px; }}
-        """)
+        """, hue))
 
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.setBrush(QColor(dialogs.BG))
-        p.setPen(QPen(QColor(dialogs.BUTTON_EDGE), 1))
+        p.setBrush(QColor(design.tinted(dialogs.BG, dialogs.hue())))
+        p.setPen(QPen(QColor(design.tinted(dialogs.BUTTON_EDGE, dialogs.hue())), 1))
         p.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 9, 9)
 
     # ---------------------------------------------------------------- opening and closing

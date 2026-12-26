@@ -1,4 +1,5 @@
 @echo off
+setlocal EnableDelayedExpansion
 chcp 65001 >nul
 cd /d "%~dp0"
 echo === Голоса дронов: XTTS-v2 ===
@@ -6,6 +7,12 @@ echo.
 echo Необязательная часть. Ставит отдельное окружение (.venv-xtts, около 2 ГБ) и модель XTTS-v2 (1,9 ГБ) с huggingface.co/coqui/XTTS-v2.
 echo Всё работает на этом компьютере, в сеть ничего не отправляется.
 echo.
+".venv\Scripts\python.exe" scripts\setup_hardware.py --tier >nul 2>nul
+if %errorlevel%==1 (
+    echo Этот компьютер на уровне «Лёгкий»: DroneDesk говорит быстрыми голосами Piper и RVC, XTTS ему не нужен.
+    set /p ANYWAY=Всё равно поставить XTTS? ^(y/n^): 
+    if /i not "!ANYWAY!"=="y" (echo Хорошо, не ставлю. & pause & exit /b 0)
+)
 echo Лицензия модели: Coqui Public Model License, только некоммерческое использование: https://coqui.ai/cpml.txt
 echo Ставя модель, вы соглашаетесь с её условиями. Текст будет в models\xtts\LICENSE.txt
 set /p AGREE=Согласны? (y/n):

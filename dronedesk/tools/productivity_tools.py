@@ -32,6 +32,7 @@ FOLDER_NAMES = {"downloads": "Загрузки", "desktop": "Рабочий ст
                 "music": "Музыка", "videos": "Видео"}
 TYPE_NAMES = {".pdf": "PDF", ".docx": "документ Word", ".xlsx": "таблица Excel", ".pptx": "презентация", ".txt": "текст",
               ".csv": "таблица CSV"}
+MORNING_ITEMS = 3  # the morning brief names this many of the day's plans, then "and N more": four sentences at most
 DAYS = ("Понедельник", "Вторник", "Среда", "Четверг", "Пятница", "Суббота", "Воскресенье")
 
 
@@ -48,10 +49,31 @@ class Services:
     llm_url: str = "http://127.0.0.1:11434"
     llm_model: str = "granite4.1:3b"
     summarizer: Callable[..., tuple[str, bool]] = summarize
+    translator: Callable[..., tuple[str, bool]] | None = None  # summarize.translate; tests give their own
+    clipboard: Callable[[], str] | None = None  # the clipboard's text (tools/winapi.get_clipboard); tests give their own
     page_reader: Callable[[str], Any] = read_page
     opener: Callable[[str], object] = webbrowser.open
     calendar_day: Callable[[dt.date], list[tuple[float, str]]] | None = None  # Google events of a day, when connected
     clock: Callable[[], float] | None = None
+
+
+PERIOD_WORDS = {"today": "за сегодня", "yesterday": "за вчера", "this_week": "за эту неделю", "last_week": "за прошлую неделю",
+                "this_month": "за этот месяц", "last_month": "за прошлый месяц"}
+
+
+def period_bounds(period: str, now: dt.datetime) -> tuple[float | None, float | None]:
+    """The timestamps a period stands for ("last_week": Monday to Monday of the week before this one)."""
+    day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    monday = day - dt.timedelta(days=day.weekday())
+    first = day.replace(day=1)
+    previous_first = (first - dt.timedelta(days=1)).replace(day=1)
+    spans = {
+        "today": (day, None), "yesterday": (day - dt.timedelta(days=1), day),
+        "this_week": (monday, None), "last_week": (monday - dt.timedelta(days=7), monday),
+        "this_month": (first, None), "last_month": (previous_first, first),
+    }
+    start, end = spans.get(period, (None, None))
+    return (start.timestamp() if start else None, end.timestamp() if end else None)
 
 
 def docs_folder() -> Path:
@@ -219,13 +241,15 @@ def _files(registry: Registry, s: Services) -> None:
     fm = s.files
 
     def find(words: str = "", types: list | None = None, where: str = "", folders: bool = False, limit: int = 5,
-             newest: bool = False) -> Result:
+             newest: bool = False, period: str = "") -> Result:
         kinds = {t if t.startswith(".") else f".{t}" for t in (types or [])} or None
-        hits = fm.search(words, kinds, where or None, limit=max(1, min(limit, 10)), folders=folders)
+        after, before = period_bounds(period, dt.datetime.now())
+        hits = fm.search(words, kinds, where or None, limit=max(1, min(limit, 10)), folders=folders, after=after, before=before)
         place = f" в папке «{FOLDER_NAMES[where]}»" if where in FOLDER_NAMES else ""
         if not hits:
             what = "папок" if folders else "файлов"
-            return Result.fail(f"Не нашла подходящих {what}{place}.")
+            when = PERIOD_WORDS.get(period, "")
+            return Result.fail(f"Не нашла подходящих {what}{place}{' ' + when if when else ''}.")
         first = hits[0]
         s.context.put("file", str(first.path))
         s.context.put("files", [str(h.path) for h in hits])
@@ -238,6 +262,19 @@ def _files(registry: Registry, s: Services) -> None:
         when = dt.datetime.fromtimestamp(first.modified)
         return Result.done(f"Нашла{place}: {first.path.name} (изменён {when.day}.{when.month:02d} в {when.hour}:{when.minute:02d}).",
                            detail=str(first.path), data=data)
+
+    def reveal(path: str = "") -> Result:
+        """"Покажи в папке": Explorer opens the file's folder with the file selected (read-only)."""
+        target = path or s.context.get("file") or ""
+        if not target:
+            return Result.fail("Не знаю, какой файл показать: сначала найдите его.")
+        try:
+            shown = fm.reveal(target)
+        except PathRefused:
+            return Result.fail("Этот файл вне разрешённых папок: показывать его я не буду.")
+        except OSError:
+            return Result.fail("Не получилось открыть папку.")
+        return Result.done(f"Показываю {shown.name} в папке.", detail=str(shown), data={"folder": str(shown.parent)})
 
     def open_path(path: str = "") -> Result:
         target = path or s.context.get("file") or ""
@@ -330,8 +367,12 @@ def _files(registry: Registry, s: Services) -> None:
                            {"words": Param(str, required=False, max_length=200), "types": Param(list, required=False, max_length=12),
                             "where": Param(str, required=False, choices=tuple(FOLDER_NAMES)), "folders": Param(bool, required=False),
                             "limit": Param(int, required=False, minimum=1, maximum=10),
-                            "newest": Param(bool, required=False, description="взять самый новый, не спрашивать")},
+                            "newest": Param(bool, required=False, description="взять самый новый, не спрашивать"),
+                            "period": Param(str, required=False, choices=tuple(PERIOD_WORDS),
+                                            description="когда изменён: today, yesterday, this_week, last_week, this_month, last_month")},
                            access=Access.READ, category=cat, returns="path, name, count, choices?"))
+    registry.register(Tool("files.reveal", "Показать файл в его папке (Проводник, файл выделен)", reveal,
+                           {"path": Param(str, required=False, max_length=1000)}, access=Access.READ, category=cat))
     registry.register(Tool("files.open", "Открыть файл программой Windows", open_path,
                            {"path": Param(str, required=False, max_length=1000)}, access=Access.LOCAL, category=cat, returns="path"))
     registry.register(Tool("files.open_known", "Открыть папку Загрузки, Документы, Рабочий стол…", open_folder,
@@ -405,6 +446,40 @@ def _documents(registry: Registry, s: Services) -> None:
         note = " Пересказала только начало: документ длинный." if cut else ""
         return Result.done(f"Кратко: {spoken}{note}", detail=summary,
                            data={"path": str(source), "summary": summary, "source": source.name})
+
+    def copied() -> str:
+        from . import winapi
+
+        return ((s.clipboard or winapi.get_clipboard)() or "").strip()
+
+    def summarize_clipboard() -> Result:
+        """"Перескажи, что я скопировал": the local model on the clipboard's text (its first 3500 characters)."""
+        text = copied()
+        if not text:
+            return Result.fail("В буфере нет текста.")
+        try:
+            summary, cut = s.summarizer(text, url=s.llm_url, model=s.llm_model)
+        except SummaryError as error:
+            return Result.fail(str(error))
+        points, conclusion = bullets(summary)
+        spoken = conclusion or (points[0] if points else summary.splitlines()[0])
+        note = " Пересказала только начало: текст длинный." if cut else ""
+        return Result.done(f"Кратко: {spoken}{note}", detail=summary, data={"summary": summary})
+
+    def translate_clipboard(to: str = "") -> Result:
+        """"Переведи, что я скопировал": into English if it is Russian, else into Russian (or as asked)."""
+        from ..productivity.summarize import translate
+
+        text = copied()
+        if not text:
+            return Result.fail("В буфере нет текста.")
+        try:
+            english, cut = (s.translator or translate)(text, to=to, url=s.llm_url, model=s.llm_model)
+        except SummaryError as error:
+            return Result.fail(str(error))
+        note = " Перевела только начало: текст длинный." if cut else ""
+        spoken = english if len(english) <= 220 else english[:200].rsplit(" ", 1)[0] + "…"
+        return Result.done(f"Перевод: {spoken}{note}", detail=english, data={"text": english})
 
     def save_summary(summary: str, source: str = "") -> Result:
         name = Path(source).stem if source else "документ"
@@ -521,6 +596,11 @@ def _documents(registry: Registry, s: Services) -> None:
     registry.register(Tool("docs.summarize", "Кратко пересказать документ", summarize_doc,
                            {"path": Param(str, required=False, max_length=1000)}, access=Access.READ, category=cat,
                            timeout_s=180, returns="path, summary, source"))
+    registry.register(Tool("clipboard.summarize", "Кратко пересказать текст из буфера обмена", summarize_clipboard,
+                           access=Access.READ, category="clipboard", timeout_s=180, returns="summary"))
+    registry.register(Tool("clipboard.translate", "Перевести текст из буфера обмена", translate_clipboard,
+                           {"to": Param(str, required=False, choices=("en", "ru"))},
+                           access=Access.READ, category="clipboard", timeout_s=180, returns="text"))
     registry.register(Tool("docs.save_summary", "Сохранить выводы в новый документ Word", save_summary,
                            {"summary": Param(str, max_length=20000), "source": Param(str, required=False, max_length=1000)},
                            access=Access.LOCAL, category=cat, returns="path"))
@@ -588,13 +668,17 @@ def _memory(registry: Registry, s: Services) -> None:
         return Result.done(f"Открываю проект {project.name}.", data={"path": project.path})
 
     def listing() -> Result:
+        """One sentence (docs/V3_PLAN.md F5): how many, the newest, and the Memory window opens with all of them; the
+        names go to the model as data, never read out as a list."""
+        from ..journal import memory_review
+
         projects, items = mem.projects(), mem.all()
         facts = list(getattr(s.knowledge, "facts", []) or [])
-        if not projects and not items and not facts:
-            return Result.done("Я пока ничего не запоминала.")
-        parts = [f"проект {p.name}" for p in projects[:5]] + [m.title for m in items[:5]] + facts[:3]
         total = len(projects) + len(items) + len(facts)
-        return Result.done(f"Помню {total}: " + "; ".join(parts) + ".", data={"count": total})
+        if not total:
+            return Result.done(memory_review([]), data={"count": 0})
+        parts = [f"проект {p.name}" for p in projects[:5]] + [m.title for m in items[:5]] + facts[-3:]
+        return Result.done(memory_review(facts, items, projects), data={"count": total, "saved": parts, "open": "memory"})
 
     def forget(about: str = "", which: str = "") -> Result:
         if which == "last" or not about:
@@ -754,6 +838,45 @@ def _briefings(registry: Registry, s: Services, now: Callable[[], float]) -> Non
             parts.append("завтра: " + ", ".join((events + coming)[:5]))
         return Result.done("Итоги дня: " + "; ".join(parts) + "." + note, data={"done": done, "pending": pending})
 
+    def morning() -> Result:
+        """The morning brief, said aloud: at most four short sentences, only what is stored here (her calendar, the
+        subscribed and Google calendars, reminders, tasks). No weather: there is no local source of it, so she says nothing
+        about it rather than guess."""
+        moment_now = now()
+        local_now = book.local(moment_now)
+        day = local_now.date()
+        greeting = "Доброе утро." if 4 <= local_now.hour < 12 else "Привет!"
+        plan: list[tuple[float, str]] = []
+        if s.schedule is not None:
+            plan += [(m, e.title if e.all_day else f"в {book.local(m).hour}:{book.local(m).minute:02d} {e.title}")
+                     for m, e in s.schedule.on_day(day) if e.all_day or m >= moment_now]
+        if s.calendar_day is not None:
+            try:
+                plan += [(m, f"в {book.local(m).hour}:{book.local(m).minute:02d} {t}") for m, t in s.calendar_day(day) if m >= moment_now]
+            except Exception:  # noqa: BLE001 - Google offline: the brief is the local part, said without fuss
+                log.info("morning brief: Google Calendar unavailable")
+        plan += [(r.due, f"в {book.local(r.due).hour}:{book.local(r.due).minute:02d} {r.text}") for r in book.on_day(day)
+                 if r.due >= moment_now]
+        plan.sort(key=lambda pair: pair[0])
+        tasks = [t["text"] for t in getattr(s.knowledge, "tasks", []) if not t.get("done")] if s.knowledge else []
+        overdue = book.overdue()
+        sentences = [greeting]
+        if plan:
+            shown = ", ".join(text for _m, text in plan[:MORNING_ITEMS])
+            more = f" и ещё {len(plan) - MORNING_ITEMS}" if len(plan) > MORNING_ITEMS else ""
+            sentences.append(f"Сегодня в планах: {shown}{more}.")
+        if tasks:
+            sentences.append(f"Открытых задач: {len(tasks)}, первая — {tasks[0]}." if len(tasks) > 1
+                             else f"Одна открытая задача: {tasks[0]}.")
+        if overdue:
+            sentences.append(f"Просрочено напоминаний: {len(overdue)}.")
+        if len(sentences) == 1:
+            sentences.append("Сегодня ничего не запланировано, открытых задач нет.")
+        return Result.done(" ".join(sentences), data={"plan": [text for _m, text in plan], "tasks": tasks,
+                                                      "overdue": len(overdue)})
+
+    registry.register(Tool("briefing.morning", "Утренняя сводка: план на сегодня, задачи, просроченное", morning,
+                           access=Access.READ, category="briefing"))
     registry.register(Tool("briefing.today", "Рассказать, что сегодня: встречи, напоминания, задачи", today,
                            {"date": Param(str, required=False)}, access=Access.READ, category="briefing"))
     registry.register(Tool("briefing.evening", "Подвести итоги дня", evening, access=Access.READ, category="briefing"))

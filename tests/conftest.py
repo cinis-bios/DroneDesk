@@ -6,13 +6,30 @@ picture-only one crashed the whole run.
 """
 
 import os
+from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# Windows' own fonts, as the real app has them: without this the offscreen platform measures text with a fallback,
+# her bubble comes out shorter, and the layout tests (tests/test_type_box.py) see a different screen. Every earlier
+# full run was started with it set by hand (found 2026-12-25).
+if Path("C:/Windows/Fonts").is_dir():
+    os.environ.setdefault("QT_QPA_FONTDIR", "C:/Windows/Fonts")
 
 import pytest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
+
+# The user's real data folder, for the few tests that look at the drones imported in it. They only read it, by explicit
+# path; everything else in a test sees an empty folder of its own (_no_real_data_folder below).
+REAL_DATA = Path(os.environ.get("APPDATA", str(Path.home()))) / "NORI2"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_data_folder(monkeypatch, tmp_path_factory):
+    """No test may write to the user's real %APPDATA%\\NORI2. A settings-page test that pressed Apply once saved default
+    settings over the user's own settings.json (2026-12-21). Every test gets a fresh, empty data folder of its own."""
+    monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path_factory.mktemp("nori2-data")))
 
 
 @pytest.fixture(autouse=True)
@@ -27,6 +44,15 @@ def _no_real_browser(monkeypatch):
     monkeypatch.setattr(desktop, "_browse", lambda url: None)
     monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: True)
     monkeypatch.setattr(desktop, "_first_youtube_video", lambda query: None)  # and no live YouTube lookup either
+
+
+@pytest.fixture(autouse=True)
+def _no_countdown(monkeypatch):
+    """The countdown before a risky action (docs/V3_PLAN.md C5) waits real seconds; the tests of it (test_skydive.py) set
+    it themselves, with a fake clock."""
+    from dronedesk.assistant import Assistant
+
+    monkeypatch.setattr(Assistant, "countdown_s", 0)
 
 
 @pytest.fixture(autouse=True)

@@ -36,7 +36,7 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QGuiApplication, QImage, QLinearGradient, QPainter,
-                           QPainterPath, QPen, QPixmap, QPolygonF)
+                           QPainterPath, QPen, QPixmap, QPolygonF, QRadialGradient)
 from PySide6.QtWidgets import QWidget
 
 from ..avatar.rig import Rig
@@ -331,17 +331,27 @@ class Intro(QWidget):
 
     # -------------------------------------------------------------------- layout
 
-    def _cards(self) -> list[QRectF]:
+    def _panel(self) -> QRectF:
+        """The card that holds the choice: in the middle of the screen, never wider than a comfortable reading width."""
         w, h = self.width(), self.height()
+        pw = min(w * 0.78, h * 1.5, 1240.0)
+        ph = min(h * 0.72, pw * 0.58)
+        return QRectF((w - pw) / 2, (h - ph) / 2, pw, ph)
+
+    def _cards(self) -> list[QRectF]:
+        panel = self._panel()
+        pw, ph = panel.width(), panel.height()
         count = len(self.characters)
-        gap = max(3.0, h * 0.007)
-        row = min(h * 0.068, 54.0)
-        left, width = w * 0.52, min(w * 0.32, 410)
-        return [QRectF(left, h * 0.28 + i * (row + gap), width, row) for i in range(count)]
+        gap = max(3.0, ph * 0.014)
+        row = min(ph * 0.092, 58.0)
+        left = panel.left() + pw * 0.53
+        width = panel.right() - ph * 0.06 - left
+        return [QRectF(left, panel.top() + ph * 0.18 + i * (row + gap), width, row) for i in range(count)]
 
     def _portrait_rect(self):
-        w, h = self.width(), self.height()
-        return QRectF(w * 0.14, h * 0.25, w * 0.33, h * 0.48)
+        panel = self._panel()
+        pw, ph = panel.width(), panel.height()
+        return QRectF(panel.left() + ph * 0.06, panel.top() + ph * 0.17, pw * 0.44, ph * 0.56)
 
     def _card_at(self, point: QPointF) -> int:
         return next((i for i, r in enumerate(self._cards()) if r.contains(point)), -1)
@@ -349,7 +359,7 @@ class Intro(QWidget):
     def _button_rect(self) -> QRectF:
         cards = self._cards()
         last = cards[-1]
-        return QRectF(last.left(), last.bottom() + self.height() * 0.028, last.width(), last.height())
+        return QRectF(last.left(), last.bottom() + self._panel().height() * 0.04, last.width(), last.height())
 
     @staticmethod
     def _fit(art: QImage, box: QRectF) -> QRectF:
@@ -529,7 +539,6 @@ class Intro(QWidget):
         return QColor(accent_for(character_id))
 
     def _selection(self, p: QPainter, t: float, dt: float, out: float = 0.0) -> None:
-        h, w = self.height(), self.width()
         cards = self._cards()
         selected = self.characters[self.index]
         accent = self._accent(selected.id)
@@ -537,52 +546,116 @@ class Intro(QWidget):
         opacity = show * (1 - _ease_out(min(1.0, out)))
         rate = 1.0 if self.reduced or not dt else min(1.0, dt * 18.0)
         self._lift = [a + (b - a) * rate for a, b in zip(self._lift, self._lift_goal())]
+        rise = 0.0 if self.reduced else (1.0 - show) * 18.0  # the panel comes up a little as it appears
         p.save()
         p.setOpacity(opacity)
-        portrait = self._portrait_rect()
-        backdrop = portrait.united(cards[0]).united(self._button_rect()).adjusted(-24, -h * 0.10, 24, h * 0.073)
+        p.translate(0, rise)
+        panel = self._panel()
+        ph = panel.height()
+        pad = ph * 0.06
         p.setPen(QPen(QColor(design.EDGE), 1))
         p.setBrush(QColor(design.BG))
-        p.drawRoundedRect(backdrop, design.RADIUS_LG, design.RADIUS_LG)
-        heading = QRectF(portrait.left(), backdrop.top() + h * 0.017, backdrop.width() - 48, h * 0.062)
-        p.setFont(self._font(h * 0.038, 0, cyrillic=True))
+        p.drawRoundedRect(panel, design.RADIUS_LG, design.RADIUS_LG)
+        p.setPen(Qt.NoPen)  # a thin line of her colour along the top edge: the panel belongs to whoever is chosen
+        p.setBrush(accent)
+        p.drawRoundedRect(QRectF(panel.left() + design.RADIUS_LG, panel.top(), panel.width() - 2 * design.RADIUS_LG, 2.5), 1, 1)
+        heading = QRectF(panel.left() + pad, panel.top() + pad * 0.7, panel.width() - 2 * pad, ph * 0.09)
+        p.setFont(self._font(ph * 0.055, 0, cyrillic=True))
         p.setPen(QColor(design.TEXT))
         p.drawText(heading, Qt.AlignLeft | Qt.AlignVCenter, T("Выберите дрона", "Choose your drone"))
+
+        portrait = self._portrait_rect()
+        glow = QRadialGradient(portrait.center(), portrait.height() * 0.62)
+        halo = QColor(accent)
+        halo.setAlpha(70)
+        glow.setColorAt(0.0, halo)
+        halo.setAlpha(0)
+        glow.setColorAt(1.0, halo)
+        p.setPen(Qt.NoPen)
+        p.setBrush(glow)
+        p.drawEllipse(portrait.center(), portrait.height() * 0.62, portrait.height() * 0.62)
         art = self.art.get(selected.id)
         if art and out <= 0:
             p.drawImage(self._fit(art, portrait), art)
+        elif not art:
+            self._unknown(p, QRectF(portrait.center().x() - ph * 0.12, portrait.center().y() - ph * 0.12, ph * 0.24, ph * 0.24))
         name = LATIN_NAMES.get(selected.id, selected.name.upper())
-        p.setFont(self._font(h * 0.046, 6))
-        p.drawText(portrait.translated(0, h * 0.50), Qt.AlignTop | Qt.AlignHCenter, name)
+        p.setFont(self._font(ph * 0.07, 10))
+        p.setPen(accent if selected.selectable else QColor(design.DIM))
+        p.drawText(QRectF(portrait.left(), portrait.bottom() + ph * 0.02, portrait.width(), ph * 0.09), Qt.AlignCenter, name)
+
         for i, (character, rect) in enumerate(zip(self.characters, cards)):
             active = i == self.index
+            colour = self._accent(character.id)
             p.setBrush(QColor(design.RAISED if active else design.SURFACE))
-            p.setPen(QPen(self._accent(character.id) if active else QColor(design.EDGE_SOFT), 1))
-            p.drawRoundedRect(rect, design.RADIUS_SM, design.RADIUS_SM)
-            offset = design.SPACE_MD + (0 if self.reduced else 4 * self._lift[i])
-            text_rect = rect.adjusted(offset, 0, -design.SPACE_MD, 0)
+            p.setPen(QPen(colour if active else QColor(design.EDGE_SOFT), 1))
+            p.drawRoundedRect(rect, design.RADIUS_MD, design.RADIUS_MD)
+            if active:
+                p.setPen(Qt.NoPen)
+                p.setBrush(colour)
+                p.drawRoundedRect(QRectF(rect.left() + 1, rect.top() + rect.height() * 0.22, 3, rect.height() * 0.56), 1.5, 1.5)
+            offset = design.SPACE_MD + (0 if self.reduced else 5 * self._lift[i])
+            thumb = QRectF(rect.left() + offset, rect.top() + 5, rect.height() - 10, rect.height() - 10)
+            self._face(p, character.id, thumb, colour if active else QColor(design.EDGE_SOFT))
+            text_rect = rect.adjusted(offset + thumb.width() + design.SPACE_MD, 0, -design.SPACE_MD, 0)
             p.setPen(QColor(design.TEXT if character.selectable else design.DIM))
-            p.setFont(self._font(rect.height() * 0.43, 0))
+            p.setFont(self._font(rect.height() * 0.36, 4))
             p.drawText(text_rect, Qt.AlignLeft | Qt.AlignVCenter, LATIN_NAMES.get(character.id, character.name.upper()))
             if active or not character.selectable:
-                p.setFont(self._font(rect.height() * 0.29, 0, cyrillic=True))
-                state = T("Выбран", "Selected") if character.selectable else T("Недоступен", "Unavailable")
+                p.setFont(self._font(rect.height() * 0.26, 0, cyrillic=True))
+                p.setPen(colour if active and character.selectable else QColor(design.DIM))
+                state = T("Выбрана", "Selected") if character.selectable else T("Недоступна", "Unavailable")
                 p.drawText(text_rect, Qt.AlignRight | Qt.AlignVCenter, state)
         button = self._button_rect()
         fill, ink = filled(accent.name())
         p.setBrush(QColor(fill if selected.selectable else design.SURFACE))
         p.setPen(Qt.NoPen)
-        p.drawRoundedRect(button, design.RADIUS_SM, design.RADIUS_SM)
+        p.drawRoundedRect(button, design.RADIUS_MD, design.RADIUS_MD)
         p.setPen(QColor(ink if selected.selectable else design.DIM))
-        p.setFont(self._font(button.height() * 0.39, 0, cyrillic=True))
-        p.drawText(button, Qt.AlignCenter, T("Выбрать", "Choose") if selected.selectable else T("Недоступен", "Unavailable"))
-        p.setFont(self._font(h * 0.018, 0, cyrillic=True))
+        p.setFont(self._font(button.height() * 0.34, 0, cyrillic=True))
+        p.drawText(button, Qt.AlignCenter, T("Выбрать ", "Choose ") + selected.display_name  # "Выбрать Узи": her name in the button's language
+                   if selected.selectable else T("Недоступна", "Unavailable"))
+        foot = QRectF(panel.left() + pad, panel.bottom() - ph * 0.085, panel.width() - 2 * pad, ph * 0.06)
+        p.setFont(self._font(ph * 0.026, 0, cyrillic=True))
         p.setPen(QColor(design.DIM))
-        p.drawText(button.translated(0, button.height()), Qt.AlignLeft | Qt.AlignVCenter,
-                   T("↑ ↓  Выбор     Enter  OK     Esc  Выход", "↑ ↓  Select     Enter  Confirm     Esc  Close"))
+        p.drawText(QRectF(button.left(), foot.top(), button.width(), foot.height()), Qt.AlignRight | Qt.AlignVCenter,
+                   T("↑ ↓  выбор     Enter  выбрать     Esc  закрыть", "↑ ↓  select     Enter  choose     Esc  close"))
         if self.credit:
-            credit = QRectF(portrait.left(), button.bottom(), portrait.width(), button.height())
-            p.drawText(credit, Qt.AlignCenter, self.credit)
+            p.drawText(QRectF(foot.left(), foot.top(), portrait.right() - foot.left(), foot.height()), Qt.AlignLeft | Qt.AlignVCenter, self.credit)
+        p.restore()
+
+    def _face(self, p: QPainter, character_id: str, box: QRectF, edge: QColor) -> None:
+        """A small round crop of the top of her own picture (her head), for the list. No new art: the same figure."""
+        art = self.art.get(character_id)
+        p.save()
+        path = QPainterPath()
+        path.addEllipse(box)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(design.BG))
+        p.drawPath(path)
+        if art is not None:
+            p.setClipPath(path)
+            side = min(art.width(), art.height()) * 0.62
+            source = QRectF((art.width() - side) / 2, 0, side, side)
+            p.drawImage(box, art, source)
+            p.setClipping(False)
+        else:
+            self._unknown(p, box)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(edge, 1.2))
+        p.drawEllipse(box)
+        p.restore()
+
+    def _unknown(self, p: QPainter, box: QRectF) -> None:
+        """A drone that has no picture yet: a dashed circle and a question mark."""
+        p.save()
+        pen = QPen(QColor(design.DIM), 1.2)
+        pen.setStyle(Qt.DashLine)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(box.adjusted(3, 3, -3, -3))
+        p.setFont(self._font(box.height() * 0.45, 0))
+        p.drawText(box, Qt.AlignCenter, "?")
         p.restore()
 
     # ------------------------------------------------------------------ stages 4 and 5: she steps out, then goes home

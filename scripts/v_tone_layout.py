@@ -29,6 +29,9 @@ GROUP_TONE.update({  # groups V has and Uzi does not
 })
 # the fear: the Solver and Cyn are not a joke for her
 GROUP_TONE.update({"about@solver": GORYACHAYA, "about@cyn": GORYACHAYA})
+# Part F (voicelines/v3.py): the teasing, the fake indifference, the watch as a hunt
+GROUP_TONE.update({"always_on": SUHAYA, "watch_stopped": SUHAYA, "rules_locked": GORYACHAYA, "watch_set": GORYACHAYA,
+                   "journal": BODRAYA, "memory_review": BODRAYA, "watch_fired": BODRAYA, "phone_sent": BODRAYA})
 
 
 def tone_of_text() -> dict[str, str]:

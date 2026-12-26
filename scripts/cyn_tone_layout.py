@@ -23,16 +23,19 @@ GROUP_TONE = {
     POLITE: """startup startup_morning startup_rare greeting wake success unknown app_launch web_search volume system_status
         thanks who confusion farewell avatar_switch listening processing delay reminder alarm explain app_again
         time@morning time@day time@evening report_end usage_week frustration rare switch_midwork sleep quiet_on
-        unusual@food world@copper9 egg@arrive""",
+        unusual@food world@copper9 egg@arrive
+        always_on journal memory_review watch_set phone_sent rules_locked""",
     PLAYFUL: """music compliment boredom repeat repeat_many streak timer battery_ok quiet_off egg@real egg@best egg@sing
         topic@dogs topic@pen topic@oil topic@gala unusual@fly chain@dollhouse.1 called_often welcome_back switch_spam
-        about@n avatar_switch@n avatar_switch@j world@colony""",
+        about@n avatar_switch@n avatar_switch@j world@colony
+        watch_fired glance@game glance@video""",
     SAD: """failure criticism battery_low egg@missed about_unknown world@humans topic@basement unusual@selfdestruct
         unusual@meaning chain@dollhouse.no""",
     ANNOYED: """failure_again egg@annoyed about@nori about@khan topic@railgun topic@sun about@uzi""",
     EERIE: """idle conversation egg@secret egg@glitch about@j about@v about@solver about@tessa world@company world@drones
         topic@glasses topic@plan chain@dollhouse.2 chain@dollhouse.3 night_first time@night startup_night switch_back
-        avatar_switch@uzi avatar_switch@v""",
+        avatar_switch@uzi avatar_switch@v
+        watch_stopped""",
 }
 GROUP_TONE = {g: tone for tone, names in GROUP_TONE.items() for g in names.split()}
 

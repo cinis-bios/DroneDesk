@@ -40,6 +40,13 @@ class Hub:
     save: Callable[[], None] = lambda: None
     google: Callable[[bool], None] = lambda _on: None
     zone: str = ""
+    registry: Any = None  # tools.base.Registry: the actions the Permissions page lists
+    permissions: Any = None  # productivity.permissions.Permissions: their rules
+    activity: Any = None  # agent.activity.ActivityLog
+    stop_agent: Callable[[], bool] = lambda: False
+    agent_running: Callable[[], bool] = lambda: False
+    custom: Callable[[], list] = lambda: []  # the user's own commands' phrases: the first group of the Commands page
+    phone: Any = None  # phone.Phone: answering her questions from Telegram (docs/V3_PLAN.md F7)
 
 
 def line(strong: bool = False) -> QFrame:
@@ -167,7 +174,7 @@ class Portrait(QWidget):
         step = r.width() * 0.16 if duration(380, True) else 0.0  # the one who was here leaves to the left, the new one comes from the right
         back = QRadialGradient(r.center(), max(r.width(), r.height()) * 0.62)
         back.setColorAt(0, QColor(colour).darker(230))
-        back.setColorAt(1, QColor(design.BG))
+        back.setColorAt(1, QColor(design.tinted(design.BG)))
         p.fillPath(frame, back)
         p.save()
         p.setClipPath(frame)
@@ -178,7 +185,7 @@ class Portrait(QWidget):
         if self.image is not None:
             p.drawImage(self._place(self.image, r).translated(step * (1 - k), 0), self.image)
         else:
-            p.setPen(QColor(design.DIM))
+            p.setPen(QColor(design.tinted(design.DIM)))
             p.drawText(r, Qt.AlignCenter, T("Аватара пока нет", "No avatar yet"))
         p.restore()
         p.setBrush(Qt.NoBrush)
@@ -259,19 +266,19 @@ class DroneCard(QPushButton):
             grow = picture.width() * 0.045 * self.lift.value
             p.drawImage(fit(self.image, picture.adjusted(-grow, -grow * 2, grow, 0)), self.image)
         else:
-            p.setPen(QPen(QColor(design.BUTTON_EDGE), 1.4, Qt.DashLine))
+            p.setPen(QPen(QColor(design.tinted(design.BUTTON_EDGE)), 1.4, Qt.DashLine))
             side = min(picture.width(), picture.height()) * 0.72
             p.drawEllipse(picture.center(), side / 2, side / 2)
             font = self.font()
             font.setPointSize(16)
             p.setFont(font)
-            p.setPen(QColor(design.DIM))
+            p.setPen(QColor(design.tinted(design.DIM)))
             p.drawText(picture, Qt.AlignCenter, "?")
         p.setFont(self.font())
         p.setPen(QColor(design.TEXT if self.isEnabled() else design.DIM))
         p.drawText(QRectF(r.left(), r.bottom() - 27, r.width(), 22), Qt.AlignCenter, self.name)
         if k > 0.5 and self.hasFocus():
-            p.setPen(QPen(QColor(design.TEXT), 1))
+            p.setPen(QPen(QColor(design.tinted(design.TEXT)), 1))
             p.drawPolygon(_octagon(r.adjusted(3, 3, -3, -3), 8))
 
 
@@ -298,7 +305,7 @@ class LevelMeter(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        on, off = QColor(dialogs.accent()), QColor(design.EDGE)
+        on, off = QColor(dialogs.shown_accent()), QColor(design.tinted(design.EDGE))
         step = self.width() / self.bars
         for i in range(self.bars):
             if self.wave:
@@ -387,3 +394,98 @@ class DroneStatus(QFrame):
         words, colour = state_words(self.hub.state())
         self.state.setText(words)
         self.dot.set_colour(colour)
+
+
+class DroneHeader(QPushButton):
+    """The top of the settings sidebar: who is with you now. A round crop of the top of her own picture (no new art), her
+    name, and what she is doing with its dot. A click opens her page. Narrow: the picture alone."""
+
+    FACE = 42
+
+    def __init__(self, hub: Hub) -> None:
+        super().__init__()
+        self.hub = hub
+        self.image: QImage | None = None
+        self.name, self.words, self.colour = "", "", design.DIM
+        self.compact = False
+        self._by_key = False
+        self.setObjectName("droneHeader")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(self.FACE + 16)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.refresh()
+
+    def refresh(self) -> None:
+        from ..characters import BY_ID
+
+        c = BY_ID[self.hub.current()]
+        self.name = c.display_name
+        self.image = figure(self.hub.rig(c.id), bust=True)
+        self.tick()
+
+    def tick(self) -> None:
+        words, colour = state_words(self.hub.state())
+        where = T("локально", "local")
+        if (words, colour) != (self.words, self.colour):
+            self.words, self.colour = f"{words} · {where}", colour
+            self.setAccessibleName(f"{self.name}, {self.words}")
+            self.setToolTip(f"{self.name} · {self.words}" if self.compact else "")
+            self.update()
+
+    def focusInEvent(self, event) -> None:  # noqa: N802
+        self._by_key = event.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason)
+        super().focusInEvent(event)
+
+    def set_compact(self, on: bool) -> None:
+        self.compact = on
+        self.setToolTip(f"{self.name} · {self.words}" if on else "")
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        r = QRectF(self.rect())
+        keyboard = self.hasFocus() and self._by_key  # a ring for Tab, not for the focus a window gives its first control
+        if self.underMouse() or keyboard:
+            p.setPen(QPen(QColor(dialogs.shown_accent()), 1.4) if keyboard else Qt.NoPen)
+            p.setBrush(QColor(design.tinted(dialogs.BUTTON)))
+            p.drawRoundedRect(r.adjusted(1, 1, -1, -1), 10, 10)
+        f = float(self.FACE)
+        face = QRectF(r.center().x() - f / 2 if self.compact else r.left() + 8, r.center().y() - f / 2, f, f)
+        ring = QColor(dialogs.shown_accent())
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(ring.red(), ring.green(), ring.blue(), 60))
+        p.drawEllipse(face.adjusted(-3, -3, 3, 3))
+        path = QPainterPath()
+        path.addEllipse(face)
+        p.setBrush(QColor(design.tinted(design.BG)))
+        p.drawPath(path)
+        if self.image is not None:
+            p.save()
+            p.setClipPath(path)
+            art = self.image
+            side = min(art.width(), art.height()) * 0.7
+            p.drawImage(face, art, QRectF((art.width() - side) / 2, 0, side, side))
+            p.restore()
+        p.setPen(QPen(ring, 1.4))
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(face)
+        dot = QRectF(face.right() - 10, face.bottom() - 10, 11, 11)  # her state on the picture, as on a chat avatar
+        p.setPen(QPen(QColor(design.tinted(dialogs.SURFACE)), 2.2))
+        p.setBrush(QColor(self.colour))
+        p.drawEllipse(dot)
+        if self.compact:
+            return
+        x = face.right() + 12
+        font = self.font()
+        font.setPointSizeF(12.2)
+        font.setWeight(font.Weight.DemiBold)
+        p.setFont(font)
+        p.setPen(QColor(design.tinted(design.TEXT)))
+        width = int(r.right() - x - 8)
+        p.drawText(QRectF(x, r.top() + 8, width, f / 2 + 2), Qt.AlignLeft | Qt.AlignBottom, p.fontMetrics().elidedText(self.name, Qt.ElideRight, width))
+        font.setPointSizeF(9.4)
+        font.setWeight(font.Weight.Normal)
+        p.setFont(font)
+        p.setPen(QColor(design.tinted(design.DIM)))
+        p.drawText(QRectF(x, r.center().y() + 2, width, f / 2), Qt.AlignLeft | Qt.AlignTop, p.fontMetrics().elidedText(self.words, Qt.ElideRight, width))

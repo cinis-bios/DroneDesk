@@ -9,6 +9,8 @@ synthesising the sentence (dronedesk/speech/tts.py, ready_line).
 Each take is read back by Whisper on the graphics chip; one that says more or less than was written (Chatterbox repeats the
 end of a short line: "Done. Done.") is made again, up to TAKES times, and the best is kept. Resumable: what is done and was
 heard right is skipped. --redo-failed also redoes what prerender_en_check.py heard wrong after RVC.
+--batch-only (with --redo-failed): only the lines the last normal run voiced (its batch.json). Without it every line heard
+wrong is redone, also older ones the user kept: that re-recorded 9 of N's, V's, J's and Cyn's on 2026-12-25.
 Runs at idle priority: whatever DroneDesk needs (her hearing above all) takes the processor first."""
 import ctypes
 import json
@@ -59,8 +61,12 @@ manifest = {k: v for k, v in manifest.items() if v.get("ok") and "heard" in v an
             and v.get("tone", BODRAYA) == tone_of.get(k, BODRAYA)}
 REDO = "--redo-failed" in sys.argv
 old = {}
+BATCH_ONLY = "--batch-only" in sys.argv
+batch = set(json.load(open(BASE + "batch.json", encoding="utf-8"))) if BATCH_ONLY and os.path.exists(BASE + "batch.json") else set()
 if REDO and os.path.exists(BASE + "qc.json"):
     failed = {k for k, v in json.load(open(BASE + "qc.json", encoding="utf-8")).items() if not v["ok"]}
+    if BATCH_ONLY:
+        failed &= batch  # the others keep their takes and their manifest entries
     old = {k: manifest.pop(k) for k in failed if k in manifest}  # kept when no new take is heard right either
     print(f"redoing {len(failed)} takes heard wrong after RVC", flush=True)
 SEED = int(sys.argv[sys.argv.index("--seed") + 1]) if "--seed" in sys.argv else 17 if REDO else 7  # --seed: other takes than last time
@@ -186,8 +192,11 @@ if os.path.exists(BASE + "STAGE1_DONE"):
     os.remove(BASE + "STAGE1_DONE")
 started, done = time.perf_counter(), 0
 order = list(TONES)
-todo = sorted((item for item in lines if item["key"] not in manifest and item["text"] not in SKIP),
+todo = sorted((item for item in lines if item["key"] not in manifest and item["text"] not in SKIP
+               and (not BATCH_ONLY or item["key"] in batch)),
               key=lambda item: order.index(tone_of[item["key"]]))
+if not REDO:  # what this run voices: the batch a later --redo-failed --batch-only may redo
+    json.dump([item["key"] for item in todo], open(BASE + "batch.json", "w", encoding="utf-8"))
 print(f"{len(lines)} lines, {len(todo)} to voice:", {t: sum(tone_of[i["key"]] == t for i in todo) for t in order}, flush=True)
 for n, item in enumerate(todo, 1):
     key, text = item["key"], item["text"]

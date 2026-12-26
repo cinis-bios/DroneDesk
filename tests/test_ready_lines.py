@@ -27,10 +27,30 @@ class FakeVoice:
         yield SimpleNamespace(audio_float_array=np.zeros(100, np.float32), sample_rate=22050)
 
 
-def _speaker(folder):
+def _speaker(folder, rvc_wanted=False):
     speaker = Speaker.__new__(Speaker)
     speaker._ready_folder = lambda: folder
+    speaker._rvc_wanted = lambda: rvc_wanted
     return speaker
+
+
+def test_recorded_lines_play_while_her_converter_is_still_starting(tmp_path):
+    _write(tmp_path, "Done.")
+    _write(tmp_path, "On it.")
+    voice = FakeVoice()
+    pieces = list(_speaker(tmp_path, rvc_wanted=True)._pieces(voice, "Done. On it.", None, rvc=None))
+    assert [ready is not None for ready, _ in pieces] == [True, True] and voice.said == []
+
+
+def test_all_recorded_knows_when_no_conversion_is_needed(tmp_path):
+    _write(tmp_path, "Done.")
+    _write(tmp_path, "On it. Don't thank me.")
+    speaker = _speaker(tmp_path, rvc_wanted=True)
+    assert speaker._all_recorded("Done.")
+    assert speaker._all_recorded("On it. Don't thank me.")  # the whole reply is one file
+    assert not speaker._all_recorded("Done. Timer set for 7 minutes.")
+    assert not speaker._all_recorded("")
+    assert not _speaker(None, rvc_wanted=True)._all_recorded("Done.")
 
 
 def test_key_ignores_spacing():

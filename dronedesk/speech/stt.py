@@ -42,8 +42,10 @@ PARTIAL_EVERY = 0.8  # seconds between live-text updates while a phrase is being
 FILLER = {"а", "э", "м", "эм", "ну", "ээ", "хм"}  # what a character model writes for a cough or a click
 
 
+RESCUE_HEAD_S = 2.0  # how much of a phrase about to be dropped unread is read to see whether it starts with her name
 STALE_PHRASE_S = 15.0  # a phrase whose text arrives later than this after it was spoken is dropped
 MAX_COMMAND_S = 10.0  # the longest a phrase may be made (stt.max_phrase_s); Qwen takes about 4 s of work per 10 s of sound
+DICTATION_BLOCKS = 3000  # 5 minutes: the most one dictation keeps (dronedesk/dictation.py stops at dictation.max_seconds)
 
 
 def phrase_blocks(seconds: float) -> int:
@@ -62,8 +64,8 @@ def check_model(config: SttConfig) -> None:
         from .qwen_asr import available
 
         if not available(config.qwen_model_path):
-            raise SttError("Модель Qwen3-ASR не установлена (models/qwen3-asr-17). Запустите setup.bat "
-                           "или поставьте в settings.json stt.backend = «gigaam».")
+            raise SttError("Модель Qwen3-ASR не установлена (models/qwen3-asr-17). Меню трея → «Дополнительно» → "
+                           "«Настроить заново…» поставит её или выберет GigaAM.")
         return
     if not (Path(config.model_path) / MODEL_FILE).is_file():
         raise SttError("Модель распознавания речи (GigaAM) не установлена. См. раздел «Установка» в README.")
@@ -205,6 +207,10 @@ WHISPER_PROMPT = "Нори, включи Imagine Dragons. Найди в ютуб
 _WHISPER_GHOSTS = ("продолжение следует", "субтитры", "спасибо за просмотр", "подписывайтесь", "редактор субтитров", "thanks for watching")
 
 
+HEAD_S = 3.0  # room sound is read only this far first...
+HEAD_FROM_S = 4.0  # ...when the phrase is longer than this; the rest only if the start could be addressed to her
+
+
 def sounds_like_a_call(text: str) -> bool:
     """The first word is shaped like her name ("нори", "мари", "ну"): worth a second reading even without English words."""
     words = text.split()
@@ -260,11 +266,17 @@ class Listener(threading.Thread):
         self.active_device = ""
         self.deaf_source: Callable[[], bool] | None = None  # set by the assistant: "is DroneDesk talking?"
         self.listening_source: Callable[[], bool] | None = None  # set by the assistant: "is she listening to a command?"
+        # set by the assistant: "would a phrase that starts like this matter?" (her name first, or a window she opened)
+        self.wants_whole: Callable[[str], bool] | None = None
+        self.calls_her: Callable[[str], bool] | None = None  # set by the assistant: "do these words start with her name?"
         self._model = None
         self._latest = 0  # serial of the newest phrase handed to the worker
         self._epoch = 0  # bumped by discard_heard(): a phrase read under an older epoch is history and never reported
         self._qwen = None  # Qwen3-ASR-1.7B when backend is "qwen"
         self._english = None  # Whisper large-v3-turbo on the iGPU (optional, loads in the background)
+        self._english_used = time.monotonic()  # loaded or last read with: it rests after stt.english_rest_min unused
+        self._english_resting = False
+        self._english_loading = False
         self._doubt = None  # which words sound English-ish (speech/doubt.py), set up with the model
         # In a noisy room the pause that ends a phrase may never come. A phrase is cut after stt.max_phrase_s and read as it
         # is: the user's words are in it. (It used to be thrown away as "the room's sound" at 10 s, command and all.)
@@ -273,6 +285,12 @@ class Listener(threading.Thread):
         self._generation = 0  # bumped whenever pending live-text jobs must be discarded
         self._partial_busy = False
         self._mic_reported = False
+        # Dictation (dronedesk/dictation.py, docs/V3_PLAN.md F1): while it runs every block of sound lands here and none
+        # in a phrase, so nothing said meanwhile is a command; the same microphone and the same model, nothing twice.
+        self._dictation: list[bytes] | None = None
+        self._dictation_lock = threading.Lock()
+        self._mic_for_dictation = False  # the microphone was closed (she slept) and opened only for the dictation
+        self.on_dictation_partial: Callable[[str], None] | None = None  # the words so far (GigaAM only: Qwen is too slow)
 
     # --------------------------------------------------------------- control
 
@@ -281,6 +299,9 @@ class Listener(threading.Thread):
         self._open.set()
 
     def close_mic(self) -> None:
+        if self.dictating:  # she was put to sleep mid-dictation: the microphone stays until the dictation ends, then closes
+            self._mic_for_dictation = True
+            return
         self._open.clear()
         self._switch.set()
 
@@ -293,6 +314,91 @@ class Listener(threading.Thread):
         task being dictated when she is put to sleep must not run."""
         self._epoch += 1
         self._reset.set()
+
+    # --------------------------------------------------------------- dictation (dronedesk/dictation.py)
+
+    def begin_dictation(self) -> bool:
+        """From now on the microphone's sound is kept for dictation, not read as commands. False: the recogniser is not
+        ready (still loading, or shut down), and nothing changes."""
+        if self._stop.is_set() or (getattr(self, "_qwen", None) is None and getattr(self, "_model", None) is None):
+            return False
+        with self._dictation_lock:
+            self._dictation = []
+        self.discard_heard()  # a phrase half-heard before the keys is neither a command nor part of the dictation
+        if not self._open.is_set():
+            self._mic_for_dictation = True
+            self.open_mic()
+        return True
+
+    def end_dictation(self) -> bytes:
+        """The sound since begin_dictation; hearing goes back to listening for commands (the microphone closes again if
+        it was opened only for this)."""
+        with self._dictation_lock:
+            blocks, self._dictation = self._dictation or [], None
+        if self._mic_for_dictation:
+            self._mic_for_dictation = False
+            self.close_mic()
+        self.discard_heard()
+        return b"".join(blocks)
+
+    @property
+    def dictating(self) -> bool:
+        return getattr(self, "_dictation", None) is not None
+
+    def read_dictation(self, pcm: bytes, language: str, on_text: Callable[[str], None]) -> None:
+        """Reads the dictation on the recogniser's own worker (after any phrase still being read) and hands the text to
+        `on_text` on that thread; "" when nothing could be read."""
+        self._submit(self._read_dictation, pcm, language, on_text)
+
+    def _read_dictation(self, pcm: bytes, language: str, on_text: Callable[[str], None]) -> None:
+        from ..dictation import pieces
+
+        started = time.perf_counter()
+        parts: list[str] = []
+        try:
+            for piece in pieces(pcm):
+                text = self._read_piece(piece, language)
+                if text:
+                    parts.append(text)
+        except Exception:  # noqa: BLE001
+            log.exception("reading the dictation failed")
+        log.info("dictation of %.1f s read in %.1f s", len(pcm) / (2 * RATE), time.perf_counter() - started)
+        on_text(" ".join(parts))
+
+    def _read_piece(self, pcm: bytes, language: str) -> str:
+        qwen = getattr(self, "_qwen", None)
+        if qwen is None:
+            return self._read(pcm)[0]
+        seconds = len(pcm) / (2 * RATE)
+        before = qwen.language
+        qwen.language = {"auto": "", "ru": "Russian", "en": "English"}.get(language, before)
+        try:  # a long piece may take a while on a busy processor: more time than for a command, never forever
+            audio = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768.0
+            return qwen.transcribe(audio, max_new_tokens=16 + int(seconds * 9), max_seconds=max(8.0, seconds * 2.5))
+        finally:
+            qwen.language = before
+
+    def _dictation_block(self, data: bytes) -> None:
+        with self._dictation_lock:
+            kept = self._dictation
+            if kept is None or len(kept) >= DICTATION_BLOCKS:
+                return  # the controller stops long before this; a guard against a dictation that never ended
+            kept.append(data)
+            tail = b"".join(kept[-80:]) if len(kept) % 8 == 0 else b""  # every 0.8 s: the last 8 s, for the words so far
+        if tail and getattr(self, "on_dictation_partial", None) is not None and self._qwen is None and not self._partial_busy:
+            self._partial_busy = True  # GigaAM only: Qwen takes seconds for this and would hold up the dictation itself
+            self._submit(self._dictation_partial, tail)
+
+    def _dictation_partial(self, pcm: bytes) -> None:
+        try:
+            text = self._read(pcm)[0]
+            report = getattr(self, "on_dictation_partial", None)
+            if text and report is not None and self.dictating:
+                report(text)
+        except Exception:  # noqa: BLE001
+            log.exception("live dictation text failed")
+        finally:
+            self._partial_busy = False
 
     def set_device(self, name: str | None) -> None:
         self.device_name = name or None
@@ -351,17 +457,22 @@ class Listener(threading.Thread):
             self._partial_busy = False
 
     def _finished(self, pcm: bytes, serial: int | None = None, epoch: int | None = None, heard_at: float | None = None) -> None:
-        if serial is not None and serial < self._latest:  # a newer phrase is already waiting: this one is stale
-            log.info("dropped a phrase that waited behind a newer one")
-            return
         if epoch is not None and epoch != self._epoch:
             log.info("dropped a phrase heard before the click or the sleep")
             return
         if heard_at is not None and time.monotonic() - heard_at > STALE_PHRASE_S:  # it waited too long: do not even spend the work
             log.info("dropped a phrase that waited %.0f s for its turn", time.monotonic() - heard_at)
             return
+        kept = False  # an older phrase kept for her name: its start is already known to matter
+        if serial is not None and serial < self._latest:  # a newer phrase is already waiting: this one is stale
+            kept = self._calls_her_first(pcm)
+            if not kept:
+                log.info("dropped a phrase that waited behind a newer one")
+                return
         started = time.perf_counter()
         try:
+            if not kept and not self._worth_reading(pcm):
+                return
             text, doubtful = self._read(pcm)
         except Exception:  # noqa: BLE001
             log.exception("recognition failed")
@@ -377,6 +488,41 @@ class Listener(threading.Thread):
         if text and not (len(text) < 2 or set(text.split()) <= FILLER):
             self.on_final(text, self._second_reading(pcm, text, doubtful), doubtful)
 
+    def _calls_her_first(self, pcm: bytes) -> bool:
+        """A phrase is about to be dropped because a newer one waits behind it (hearing fell behind a video or a call).
+        Before 2026-12-22 it went unread, and "Uzi, open YouTube" followed by more room talk was lost: 11 drops in one
+        morning. Now its first RESCUE_HEAD_S are read (her name is always the first word) and a phrase that starts with
+        her name is kept. Everything else is dropped as before; without the assistant's hook nothing changes."""
+        calls_her = getattr(self, "calls_her", None)
+        if calls_her is None:
+            return False
+        try:
+            head, _ = self._read(pcm[: int(RESCUE_HEAD_S * RATE) * 2])
+        except Exception:  # noqa: BLE001 - the drop it would have been anyway
+            log.exception("reading the start of a waiting phrase failed")
+            return False
+        if not calls_her(head):
+            return False
+        log.info("a phrase that waited behind a newer one starts with her name: kept")
+        return True
+
+    def _worth_reading(self, pcm: bytes) -> bool:
+        """Room sound (a video, a call, music with words) was read whole, seconds of processor per phrase, for nothing:
+        she only wakes on her name as the FIRST word of a phrase (assistant._strip_wake). So a long phrase heard while
+        she only waits for her name is read up to HEAD_S first; the whole of it only if that start could wake her.
+        Anything inside a window she opened (listening, a follow-up, her question, a paused command) is read whole.
+        Only for Qwen3-ASR (2-4 s a phrase on a processor); GigaAM reads a phrase in ~0.3 s and needs no shortcut."""
+        wants_whole = getattr(self, "wants_whole", None)
+        if getattr(self, "_qwen", None) is None or wants_whole is None or len(pcm) <= int(HEAD_FROM_S * RATE) * 2:
+            return True
+        started = time.perf_counter()
+        head, _ = self._read(pcm[: int(HEAD_S * RATE) * 2])
+        if wants_whole(head):
+            return True
+        log.info("room sound: read %.1f of %.1f s in %.2f s, not addressed to her", HEAD_S, len(pcm) / (2 * RATE),
+                 time.perf_counter() - started)
+        return False
+
     def _second_reading(self, pcm: bytes, text: str, doubtful: dict) -> str:
         """Whisper's reading of the phrase, only when GigaAM doubted some of its words: it writes English names in
         Latin letters ("Imagine Dragons") where GigaAM writes "имэджин драгонс". Costs ~2 s, so never for sure phrases."""
@@ -384,8 +530,11 @@ class Listener(threading.Thread):
 
         words = {w.lower() for w in text.split()}
         doubted = any(w in words and d.gap < GAP_DOUBTFUL for w, d in doubtful.items())
+        if self._english is None and (doubted or sounds_like_a_call(text)) and getattr(self, "_english_resting", False):
+            log.info("second reader still waking up: GigaAM reads this phrase alone")
         if self._english is None or not (doubted or sounds_like_a_call(text)):
             return ""
+        self._english_used = time.monotonic()
         started = time.perf_counter()
         try:
             audio = np.frombuffer(pcm, np.int16).astype(np.float32) / 32768.0
@@ -402,10 +551,34 @@ class Listener(threading.Thread):
             log.info("second reading in %.1f s", time.perf_counter() - started)
         return usable_second_reading(second, text)
 
+    def _english_tick(self, speech: bool) -> None:
+        """The second reader rests after stt.english_rest_min minutes unused (about 1 GB back) and comes back in the
+        background as soon as speech starts again (docs/IDEAS_PLAN.md item 14). Called by the microphone loop."""
+        rest = getattr(self.config, "english_rest_min", 15)
+        if getattr(self, "_english", None) is not None:
+            if rest > 0 and time.monotonic() - getattr(self, "_english_used", time.monotonic()) > rest * 60:
+                self._english = None
+                self._english_resting = True
+                import gc
+
+                gc.collect()
+                log.info("second reader rests after %d min unused", rest)
+        elif speech and getattr(self, "_english_resting", False) and not getattr(self, "_english_loading", False):
+            self._english_resting = False
+            log.info("second reader wakes up: speech heard")
+            threading.Thread(target=self._load_english, name="dronedesk-whisper-load", daemon=True).start()
+
     def _load_english(self) -> None:
         folder = Path(self.config.english_model_path)
         if not self.config.english_pass or not (folder / "openvino_encoder_model.xml").exists():
             return
+        self._english_loading = True
+        try:
+            self._load_english_now(folder)
+        finally:
+            self._english_loading = False
+
+    def _load_english_now(self, folder: Path) -> None:
         try:
             import openvino_genai
 
@@ -419,7 +592,10 @@ class Listener(threading.Thread):
                 log.info("no %s for the second reader, using the processor", self.config.english_device)
                 pipeline = openvino_genai.WhisperPipeline(str(folder), "CPU")
                 pipeline.generate([0.0] * 16000, language="<|ru|>", task="transcribe")
+            if self._stop.is_set():
+                return  # released meanwhile (input is text only now): not kept
             self._english = pipeline
+            self._english_used = time.monotonic()
             log.info("second reader ready (%s) in %.0f s", self.config.english_device, time.perf_counter() - started)
         except Exception:  # noqa: BLE001 - optional: without it GigaAM reads alone
             log.exception("second reader unavailable")
@@ -469,6 +645,32 @@ class Listener(threading.Thread):
 
     def run(self) -> None:
         try:
+            self._run()
+        except Exception as error:  # noqa: BLE001 - it used to end hearing silently; now the app starts a new listener
+            log.exception("hearing stopped")
+            crashed = not self._stop.is_set()
+            self._stop.set()  # so its models leave memory below, before the new listener loads its own
+            report = getattr(self, "on_crash", None)
+            if crashed and report is not None:
+                try:
+                    report(f"{type(error).__name__}: {error}")
+                except Exception:  # noqa: BLE001
+                    log.exception("telling the app about hearing failed")
+        finally:
+            self._release()
+
+    def _release(self) -> None:
+        """Shut down (input switched to text only): the recogniser's models leave memory with this listener. Waits for the
+        phrase being read, so nothing reads from a model that is gone."""
+        if not self._stop.is_set():
+            return
+        self._worker.shutdown(wait=True, cancel_futures=True)
+        self._qwen = self._model = self._english = self._doubt = None
+        self._english_resting = False  # released (text only): it comes back with the models, not with speech
+        log.info("speech recogniser released")
+
+    def _run(self) -> None:
+        try:
             import sounddevice as sd
 
             self.load_models()
@@ -477,6 +679,8 @@ class Listener(threading.Thread):
             self.on_error("Не удалось загрузить модель распознавания речи.")
             return
         log.info("speech model ready")
+        if self._stop.is_set():
+            return  # shut down while loading (text only was chosen meanwhile): not ready for anyone
         self.on_ready()
 
         while not self._stop.is_set():
@@ -551,11 +755,15 @@ class Listener(threading.Thread):
             samples = np.frombuffer(data, np.int16).astype(np.float32) / 32768.0
             level = float(np.sqrt(np.mean(samples * samples))) if len(samples) else 0.0
             self.on_level(min(1.0, level * 6))
+            if getattr(self, "_dictation", None) is not None:  # dictating: every block is kept, none is a command
+                self._dictation_block(data)
+                continue
             if deaf:
                 continue
             self._endpointer.max_blocks = phrase_blocks(self.config.max_phrase_s)  # a change in the settings applies at once
             event = self._endpointer.feed(data, gate.update(level))
             now = time.monotonic()
+            self._english_tick(event == "start")
             if event == "start":
                 next_partial = now + PARTIAL_EVERY
             elif event == "long":

@@ -12,12 +12,12 @@ from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QTextLayout, QTextOption, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QApplication, QWidget
 from ..i18n import T
-from . import design
+from . import design, placement
 from .utility_motion import Track
 
 ACCENT = {
-    "heard": QColor(design.TEXT), "partial": QColor(design.DIM),
-    "reply": QColor(design.TEXT), "status": QColor(design.DIM),
+    "heard": QColor(design.tinted(design.TEXT)), "partial": QColor(design.tinted(design.DIM)),
+    "reply": QColor(design.tinted(design.TEXT)), "status": QColor(design.tinted(design.DIM)),
     "success": QColor(design.OK), "error": QColor(design.DANGER), "diag": QColor(design.WARN),
 }
 
@@ -29,15 +29,18 @@ class Bubble(QWidget):
 
     def __init__(self) -> None:
         super().__init__(None)
+        # Not click-through any more (docs/V3_PLAN.md Part B): a click on what she said opens the typing box, to answer
+        # her. It never takes the keyboard: a bubble showing up must not steal what the user is typing elsewhere.
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint
-                            | Qt.WindowTransparentForInput)
+                            | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.text = ""
         self.kind = "status"
         self.opacity = 0.0
         self.anchor = QRect()
-        self.beside = lambda: None  # () -> what else stands there (the player), not to be covered; None: nothing
+        # () -> what else stands there, not to be covered (the player, the typing box): a QRect, a list of them, or None
+        self.beside = lambda: None
         self._font = QFont("Segoe UI", design.FONT_BODY)
         self._label_font = QFont("Segoe UI", design.FONT_NOTE, QFont.DemiBold)
         self._hide_timer = QTimer(self, singleShot=True, timeout=self._advance)
@@ -52,6 +55,8 @@ class Bubble(QWidget):
         self._leading = QFontMetricsF(self._font).lineSpacing()
         self._target = 0.0
         self.held = False  # while DroneDesk talks the text stays up, however long the answer is
+        self.on_click = None  # () -> None: the application opens the typing box
+        self.setCursor(Qt.PointingHandCursor)
         self.accent: QColor | None = None  # the active drone's colour (set_accent); None: the neutral ones above
 
     def set_accent(self, color: str) -> None:
@@ -63,7 +68,8 @@ class Bubble(QWidget):
         """The colour of the label and the rim. What she says herself carries her colour; what was heard, a success, an
         error and the hearing check keep theirs, because there the colour is the meaning."""
         if self.accent is not None and self.kind in self.OWN:
-            return QColor(self.accent).lighter(118)  # lifted a little: a label of 8 pt on a dark panel
+            from .dialogs import ink_of
+            return QColor(ink_of(QColor(self.accent).name()))  # darkened: a label of 8 pt on a grey panel
         return ACCENT.get(self.kind, ACCENT["status"])
 
     def hold(self, on: bool) -> None:
@@ -169,12 +175,11 @@ class Bubble(QWidget):
         x = max(area.left(), min(x, area.right() - w + 1))
         y = max(area.top(), min(self.anchor.top() + 10, area.bottom() - h + 1))
         target = QRect(x, y, w, h)
-        other = self.beside()
-        if other is not None and target.intersects(other):
-            if other.top() - 4 - h >= area.top():
-                target.moveTop(other.top() - 4 - h)
-            elif other.bottom() + 5 + h <= area.bottom():
-                target.moveTop(other.bottom() + 5)
+        others = self.beside()
+        others = [r for r in (others if isinstance(others, (list, tuple)) else [others]) if r is not None and r.isValid()]
+        if others:  # up or down, as little as it takes, clear of all of them
+            edges = lambda r: (r.left(), r.top(), r.right(), r.bottom())  # noqa: E731
+            target.moveTop(placement.step_aside(edges(target), [edges(r) for r in others], edges(area))[1])
         if not self.isVisible():
             self._end_rect = target
             self.setGeometry(target)
@@ -201,6 +206,12 @@ class Bubble(QWidget):
         self._target = 0.0
         self._fade.to(0.0, 110)
 
+    def mousePressEvent(self, event):  # noqa: N802
+        if event.button() == Qt.LeftButton and self.on_click is not None and self.opacity > 0.2:
+            self.on_click()
+            return
+        super().mousePressEvent(event)
+
     def hideEvent(self, event):
         self._hide_timer.stop()
         super().hideEvent(event)
@@ -211,8 +222,8 @@ class Bubble(QWidget):
         rect = QRectF(self.rect()).adjusted(2, 2, -2, -2)
         path = QPainterPath()
         path.addRoundedRect(rect, design.RADIUS_MD, design.RADIUS_MD)
-        p.fillPath(path, QColor(design.SURFACE))
-        p.setPen(QPen(QColor(design.EDGE), 1))
+        p.fillPath(path, QColor(design.tinted(design.SURFACE)))
+        p.setPen(QPen(QColor(design.tinted(design.EDGE)), 1))
         p.drawPath(path)
         pad = design.SPACE_MD
         accent = self._tone()
@@ -222,7 +233,7 @@ class Bubble(QWidget):
         p.drawText(top, Qt.AlignLeft | Qt.AlignTop, self._label())
         total = math.ceil(len(self._lines) / self._per_page)
         if total > 1:
-            p.setPen(QColor(design.DIM))
+            p.setPen(QColor(design.tinted(design.DIM)))
             p.drawText(top, Qt.AlignRight | Qt.AlignTop, f"{self._page + 1}/{total}")
         p.setClipPath(path)
         p.setOpacity(self._ink.value)

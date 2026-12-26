@@ -72,7 +72,19 @@ CREATE TABLE IF NOT EXISTS tool_log (
     ms REAL NOT NULL,
     error TEXT NOT NULL DEFAULT ''  -- an error type, never a parameter value
 );
+CREATE TABLE IF NOT EXISTS activity (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at REAL NOT NULL,
+    source TEXT NOT NULL,           -- command | model | agent | plan
+    tool TEXT NOT NULL,
+    decision TEXT NOT NULL,         -- ran | failed | asked | confirmed | declined | blocked | stopped
+    ok INTEGER NOT NULL,
+    note TEXT NOT NULL DEFAULT ''   -- what she said about it, secrets hidden (agent/activity.py)
+);
+CREATE INDEX IF NOT EXISTS activity_at ON activity (at);
 """
+ACTIVITY_KEEP = 2000  # rows; and nothing older than ACTIVITY_DAYS
+ACTIVITY_DAYS = 30
 
 
 class Store:
@@ -139,6 +151,22 @@ class Store:
             db.execute("INSERT INTO tool_log (at, tool, ok, ms, error) VALUES (?, ?, ?, ?, ?)",
                        (time.time(), entry.tool, int(entry.ok), round(entry.ms, 1), entry.error[:120]))
             db.execute("DELETE FROM tool_log WHERE id <= (SELECT MAX(id) FROM tool_log) - ?", (TOOL_LOG_KEEP,))
+
+    # ------------------------------------------------------------------ the activity log (agent/activity.py)
+
+    def log_activity(self, at: float, source: str, tool: str, decision: str, ok: bool, note: str) -> None:
+        with self.tx() as db:
+            db.execute("INSERT INTO activity (at, source, tool, decision, ok, note) VALUES (?, ?, ?, ?, ?, ?)",
+                       (at, source[:20], tool[:80], decision[:20], int(ok), note[:240]))
+            db.execute("DELETE FROM activity WHERE id <= (SELECT MAX(id) FROM activity) - ? OR at < ?",
+                       (ACTIVITY_KEEP, at - ACTIVITY_DAYS * 86400))
+
+    def activity(self, limit: int = 200) -> list[sqlite3.Row]:
+        return self.query("SELECT at, source, tool, decision, ok, note FROM activity ORDER BY id DESC LIMIT ?", (limit,))
+
+    def clear_activity(self) -> None:
+        with self.tx() as db:
+            db.execute("DELETE FROM activity")
 
     def close(self) -> None:
         with self._lock:

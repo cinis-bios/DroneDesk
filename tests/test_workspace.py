@@ -83,7 +83,7 @@ def test_the_same_weekday_later_today_and_past_today():
     ("запомни что я люблю кофе", "memory.remember", {"fact": "я люблю кофе"}),
     ("меня зовут сардор", "memory.remember", {"fact": "пользователя зовут сардор"}),
     ("что ты обо мне знаешь", "memory.recall", {}),
-    ("как меня зовут", "memory.recall", {}),
+    ("как меня зовут", "memory.recall", {"what": "name"}),
     ("забудь что я люблю кофе", "memory.forget", {"about": "я люблю кофе"}),
     ("забудь все обо мне", "memory.forget_all", {}),
     ("добавь задачу починить кран", "tasks.add", {"text": "починить кран"}),
@@ -553,7 +553,7 @@ def test_tasks_notes_facts_by_voice(world):
     assert speaker.said[-1] == "Задачи: написать отчет."  # "написать" stays: it was not a verb addressed to her
     say(world, "запомни что я люблю кофе")
     say(world, "что ты обо мне знаешь")
-    assert speaker.said[-1] == "Я помню: я люблю кофе."
+    assert speaker.said[-1] == "Я помню одно: «я люблю кофе». Всё это в окне «Память», там любое можно забыть."
     say(world, "запиши заметку купить молоко")
     say(world, "прочитай заметки")
     assert speaker.said[-1] == "купить молоко."

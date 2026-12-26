@@ -67,13 +67,30 @@ class VoiceConfig:
     # backend "xtts": XTTS-v2 speaks in the drone's voice (models/voices/<id>/ref.wav). Its own environment, like RVC's.
     xtts_python: str = str(APP_DIR / ".venv-xtts" / "Scripts" / "python.exe")
     xtts_model_dir: str = str(MODELS_DIR / "xtts")
-    xtts_threads: int = 3  # was 6 on 4 cores: while she spoke, a phrase once took 41 s to recognise
+    # 6 again (2026-12-17): the chat model runs on the Intel GPU now, and measured with the recogniser running at the same time
+    # the voice is about 1.8x faster (real-time factor 2.4 instead of 4.3) while a phrase takes 3.0 s to read instead of 2.5 s.
+    # It was lowered from 6 to 3 once, when the chat model still shared the processor and a phrase took 41 s to read.
+    xtts_threads: int = 6
     xtts_temperature: float = 0.65
     xtts_rest_min: int = 15  # silent this long: the voice model (3-4 GB) is unloaded until she is called again. 0 = never
+    # The same for her RVC voice converter (~1.8 GB: torch, HuBERT, the pitch model and her voice). Back in ~10 s, started
+    # the moment she hears her name, so it loads while the phrase is read and the answer thought of; stored phrases play
+    # meanwhile without it. 0 = never (2026-12-24).
+    rvc_rest_min: int = 15
     # The model and pitch follow the active character (dronedesk/characters.py); this table only overrides her pitch,
     # {"v": 5}: semitones, for tuning by ear without touching the code.
     rvc_pitch_by_character: dict = field(default_factory=dict)
     rvc_pitch_by_character_en: dict = field(default_factory=dict)  # the same for the English models
+    # EXPERIMENT 2026-12-20: Uzi's English voice made live by Chatterbox on the Intel GPU (speech/chatterbox_client.py).
+    # "off" | "new" (only what is not rendered ahead of time) | "all" (every sentence live: the speed test)
+    chatterbox: str = "off"
+    chatterbox_dir: str = str(APP_DIR.parent / "chatterbox-cpp")
+    chatterbox_rest_min: int = 0  # >0: silent this long, Chatterbox (1.8 GB) leaves memory until called. Off: the user found the ~20 s return too slow (2026-12-22)
+    chatterbox_model: str = "turbo"  # "turbo" (faster, chosen 2026-12-21) or "mtl" (the multilingual model used before)
+    chatterbox_one_voice: bool = True  # one loaded model that swaps the voice clip per tone: leaves the GPU to the chat model
+    chatterbox_rvc: bool = True  # her RVC model over Chatterbox (variant K); off: Chatterbox's own clone of her clip, 3-7 s sooner a piece
+    chatterbox_piece_chars: int = 48  # longer sentences are made in pieces of at most this many characters
+    chatterbox_cfm_steps: int = 5  # refinement steps of the voice decoder: 10 is the model's own, 5 measured ~1.7x faster
 
 
 @dataclass
@@ -95,6 +112,10 @@ class SttConfig:
     english_pass: bool = True  # Whisper reads phrases where GigaAM doubts words (English names in a Russian sentence)
     english_model_path: str = str(MODELS_DIR / "whisper-ov")
     english_device: str = "GPU"  # OpenVINO device: the Iris Xe; "CPU" is ~4x slower
+    # The second reader holds ~1.0 GB while loaded (measured 2026-12-24 on the Iris Xe: +1.46 GB loaded, 1.0 GB back when
+    # released; 12.7 s to load). Unused this many minutes, it rests; the next speech brings it back in the background.
+    # 0 = it never rests. The model itself never changes.
+    english_rest_min: int = 15
 
 
 @dataclass
@@ -133,8 +154,29 @@ class PowerConfig:
 
 
 @dataclass
+class PerformanceConfig:
+    # Which voices and chat model this PC gets (dronedesk/tiers.py): "auto" (found from the PC) | "light" | "medium" | "high"
+    tier: str = "auto"
+    detected: str = ""  # what "auto" found on this PC, kept so the check runs once
+    applied: str = ""  # the tier last put into the settings: a hand-picked voice stays until the tier changes
+
+
+@dataclass
+class ProfileConfig:
+    """The welcome setup's answers (dronedesk/setup). Kept on this PC only; nothing here is ever sent anywhere."""
+    welcome_done: bool = False  # a new install shows the welcome setup once; settings from before it existed count as done
+    name: str = ""  # what the drones call the user ("" = no name)
+    fandom: str = ""  # "fan" | "some" | "new": how well the user knows Murder Drones
+    source: str = ""  # where they heard of DroneDesk (friend, youtube, ...)
+    uses: list = field(default_factory=list)  # what they said they will use her for
+
+
+@dataclass
 class CalendarConfig:
     remind_minutes: int = 10  # how long before a meeting she says so
+    # The first time she is called by name alone after 5 a.m. (until noon), she gives the morning brief instead of
+    # "Слушаю..." (briefing.morning). Once a day; "доброе утро" asks for it any time.
+    morning_brief: bool = False
     # Calendars to read (read-only): a path to an .ics file or an address, e.g. the "private address in iCal format" of a
     # Google calendar. The address is a secret of the user's: it stays in this file and goes nowhere else.
     ics: list = field(default_factory=list)
@@ -148,12 +190,44 @@ class ProductivityConfig:
     quiet_reminders: bool = False  # a reminder shows its card and the bubble but is not said aloud
     reminder_card: bool = True  # the small card next to the character with Готово / Отложить / Закрыть
     grants: list = field(default_factory=list)  # SENSITIVE tool ids that run without asking ("files.move")
+    # The Permissions page: tool id -> "allow" | "ask" | "never" (productivity/permissions.py). Only the choices that differ
+    # from the standard are kept; a HIGH tool is never "allow".
+    rules: dict = field(default_factory=dict)
+    # Tool ids whose Allow came from an "always" answer to her question (docs/V3_PLAN.md F2): the Permissions page marks
+    # them and can forget them (back to the standard rule).
+    always: list = field(default_factory=list)
     folders: list = field(default_factory=list)  # extra approved folders for file search and changes
     disabled: list = field(default_factory=list)  # connectors switched off by the user ("google.drive")
     google_client_file: str = ""  # the OAuth client JSON from Google Cloud Console (docs/GOOGLE_SETUP.md)
     search_provider: str = "browser"  # "browser" | "duckduckgo" | "searxng"
     searxng_url: str = ""
     output_dir: str = ""  # where new documents go; "" = Documents\DroneDesk
+
+
+@dataclass
+class AgentConfig:
+    """The agent (dronedesk/agent): a task in several steps that the language model plans and DroneDesk carries out through
+    its own tools, under the rules of the Permissions page. No keyword: it takes the requests to do something that the
+    commands did not understand, and those of several actions."""
+    enabled: bool = True
+    max_steps: int = 6  # actions in one task; then she stops and says what was done
+    max_seconds: int = 180  # the whole task, the model's thinking included
+    model: str = ""  # an Ollama model for the agent (hard tasks); "" = the conversation's model (ai.model)
+    # A smaller, faster model for simple tasks (one action, nothing to read first); "" = the model above for everything.
+    # A hard task, or a fumble of the fast model, goes to the model above (agent/brain.py TwoModelBrain).
+    fast_model: str = ""
+    # Where the agent's model runs: "local" (Ollama, the two models above) or "cloud" (Claude, agent/cloud.py; the key is
+    # in Windows Credential Manager). The actions always run on this computer, under the same rules.
+    backend: str = "local"
+    cloud_model: str = "claude-opus-5-5"  # hard tasks
+    cloud_fast_model: str = "claude-haiku-5-5"  # simple tasks; "" = the model above for everything
+    activity_log: bool = True  # every action, who asked for it and what came of it, on the Activity page
+    # How fast her hands move on the screen (docs/V3_PLAN.md C3): "careful" | "normal" | "fast"; each target is shown first.
+    speed: str = "normal"
+    # The sandbox for code the agent writes (dronedesk/sandbox): limits of one run
+    sandbox_memory_mb: int = 512
+    sandbox_cpu_s: int = 30  # processor time
+    sandbox_wall_s: int = 60  # clock time, waiting included
 
 
 # How long Ollama keeps the language model in memory after the last answer. The model takes 2-4 GB of a 16 GB laptop; it is
@@ -247,6 +321,52 @@ class MediaConfig:
 
 
 @dataclass
+class IoConfig:
+    """How the user talks to her and how she answers (docs/V3_PLAN.md, Part A). "voice" | "text" | "both" each.
+    What a mode does not use is never loaded: text in only = no speech recogniser; text out only = no voice models."""
+    input: str = "both"  # voice: her name and the hotkey; text: typing; both: either, in one conversation
+    output: str = "voice"  # voice: today's behaviour (she speaks, the bubble shows it); text: shown, never said; both
+    night_text: bool = False  # during night quiet (ui.night_quiet, 23:00-05:00), answers are shown, not said
+
+
+@dataclass
+class FocusConfig:
+    """Focus mode (dronedesk/focus.py). `distractions`: words of window titles she mentions once per session ("YouTube",
+    "Steam"); empty by default: she warns about nothing the user did not name."""
+    distractions: list[str] = field(default_factory=list)
+
+
+@dataclass
+class ChatConfig:
+    """Typing to her (docs/V3_PLAN.md, Part B). The chat's history is kept only while memory is on (memory_enabled)."""
+    # Opens and closes the typing box by her (ui/type_box.py; since 25.12.2026, before: the whole chat); never the same as
+    # wake.hotkey. Ctrl+Alt+Space until 25.12.2026: the Claude app holds it on the user's laptop, so pressing it opened
+    # Claude; that old default moves to a free spare by itself (app._free_chat_keys).
+    hotkey: str = "ctrl+alt+c"
+
+
+@dataclass
+class DictationConfig:
+    """Dictation anywhere (dronedesk/dictation.py, docs/V3_PLAN.md F1): hold the keys and speak; let go and the words are
+    written where the cursor is. A short tap starts it and a second tap ends it; Esc throws it away."""
+    enabled: bool = True
+    hotkey: str = "ctrl+alt+d"  # never the same as wake.hotkey or chat.hotkey
+    language: str = "auto"  # "auto" (the recogniser decides, piece by piece) | "ru" | "en"
+    words: list = field(default_factory=list)  # the user's own words (names, terms): a close reading is written their way
+    sounds: bool = True  # a soft chime when it starts and when it ends
+    max_seconds: int = 120  # one dictation at most; then it is written as if the keys were let go
+
+
+@dataclass
+class PhoneConfig:
+    """Approvals on the phone (dronedesk/phone.py, docs/V3_PLAN.md F7). Off until the user pairs a Telegram bot of their own;
+    its token is kept in Windows Credential Manager, never in this file."""
+    enabled: bool = False
+    chat_id: int = 0  # the user's own chat with the bot, confirmed at this computer when it was paired
+    wait_s: int = 30  # a question left unanswered at the computer this long goes to the phone too
+
+
+@dataclass
 class Settings:
     voice: VoiceConfig = field(default_factory=VoiceConfig)
     stt: SttConfig = field(default_factory=SttConfig)
@@ -254,9 +374,17 @@ class Settings:
     ai: AiConfig = field(default_factory=AiConfig)
     ui: UiConfig = field(default_factory=UiConfig)
     power: PowerConfig = field(default_factory=PowerConfig)
+    performance: PerformanceConfig = field(default_factory=PerformanceConfig)
+    profile: ProfileConfig = field(default_factory=ProfileConfig)
     calendar: CalendarConfig = field(default_factory=CalendarConfig)
     productivity: ProductivityConfig = field(default_factory=ProductivityConfig)
     media: MediaConfig = field(default_factory=MediaConfig)
+    agent: AgentConfig = field(default_factory=AgentConfig)
+    io: IoConfig = field(default_factory=IoConfig)
+    chat: ChatConfig = field(default_factory=ChatConfig)
+    focus: FocusConfig = field(default_factory=FocusConfig)
+    dictation: DictationConfig = field(default_factory=DictationConfig)
+    phone: PhoneConfig = field(default_factory=PhoneConfig)
     memory_enabled: bool = True
     start_with_windows: bool = False
     version: int = 2  # 2: the search for lyrics is on
@@ -312,9 +440,14 @@ class Settings:
             ai=section(AiConfig, "ai"),
             ui=section(UiConfig, "ui"),
             power=section(PowerConfig, "power"),
+            performance=section(PerformanceConfig, "performance"),
+            profile=section(ProfileConfig, "profile") if "profile" in raw else ProfileConfig(welcome_done=True),
             calendar=section(CalendarConfig, "calendar"),
             productivity=section(ProductivityConfig, "productivity"),
             media=section(MediaConfig, "media"),
+            agent=section(AgentConfig, "agent"),
+            io=section(IoConfig, "io"), chat=section(ChatConfig, "chat"), focus=section(FocusConfig, "focus"),
+            dictation=section(DictationConfig, "dictation"), phone=section(PhoneConfig, "phone"),
             **top,
         )
         if settings.version < 2:  # "off" was only what the program came with before the user asked for it to be on

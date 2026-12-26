@@ -39,6 +39,24 @@ class Check:
     status: str  # ok | warn | fail
     detail: str
     fix: str = ""
+    action: str = ""  # a one-click fix in the readiness window (IDEAS_PLAN item 19): see FIXES and run_fix()
+
+
+# The one-click fixes: the words on the button. "setup", "mic_default" and the two restarts need the running app
+# (app.py: fix); the rest is done here (run_fix).
+def fix_label(action: str) -> str:
+    from .i18n import T
+
+    return {
+        "setup": T("Настроить заново…", "Set up again…"),
+        "mic_privacy": T("Открыть настройки микрофона", "Open microphone settings"),
+        "mic_default": T("Взять микрофон по умолчанию", "Use the default microphone"),
+        "ollama_start": T("Запустить Ollama", "Start Ollama"),
+        "ollama_pull": T("Скачать модель", "Download the model"),
+        "ollama_download": T("Открыть страницу Ollama", "Open the Ollama page"),
+        "restart_voice": T("Перезапустить голос", "Restart the voice"),
+        "restart_hearing": T("Перезапустить слух", "Restart hearing"),
+    }.get(action, "")
 
 
 def _recogniser(settings: Settings) -> Check:
@@ -49,7 +67,8 @@ def _recogniser(settings: Settings) -> Check:
         check_model(settings.stt)
     except SttError as error:  # the message already names the model
         return Check("Распознавание речи", FAIL, str(error),
-                     "Запустите setup.bat (или scripts\\setup_models.py --stt qwen). Без неё она ничего не слышит.")
+                     "Меню трея → «Дополнительно» → «Настроить заново…»: поставит модель слуха под этот компьютер. Без неё она ничего не слышит.",
+                     "setup")
     return Check("Распознавание речи", OK, kind)
 
 
@@ -63,10 +82,10 @@ def _voice(settings: Settings, character) -> Check:
     try:
         check_voice(settings.voice, folder)
     except VoiceError as error:
-        fix = ("Запустите setup.bat: он ставит голос Piper." if not Path(settings.voice.model_path).is_file()
+        fix = ("Меню трея → «Дополнительно» → «Настроить заново…»: поставит голос Piper." if not Path(settings.voice.model_path).is_file()
                else "Выключите «Голос дрона (преобразование RVC)» в меню трея: тогда говорит обычный Piper. "
                     "Пока голос не загрузился, она отвечает только текстом в пузыре.")
-        return Check("Голос", FAIL, str(error), fix)
+        return Check("Голос", FAIL, str(error), fix, "setup")
     if settings.voice.backend == "xtts":
         ref = MODELS_DIR / "voices" / (character.id if character is not None else "") / "ref.wav"
         if not ref.is_file():
@@ -89,11 +108,11 @@ def _microphone(settings: Settings, devices: Callable[[], list[str]]) -> Check:
     if not names:
         return Check("Микрофон", FAIL, "ни одного микрофона не найдено",
                      "Подключите микрофон и разрешите его классическим приложениям: "
-                     "Параметры Windows → Конфиденциальность → Микрофон.")
+                     "Параметры Windows → Конфиденциальность → Микрофон.", "mic_privacy")
     wanted = settings.stt.input_device
     if wanted and not any(wanted.lower() in n.lower() for n in names):
         return Check("Микрофон", WARN, f"выбранный «{wanted}» не найден (есть: {', '.join(names[:3])})",
-                     "Настройки → Микрофон: выберите другой или «по умолчанию».")
+                     "Настройки → Микрофон: выберите другой или «по умолчанию».", "mic_default")
     return Check("Микрофон", OK, f"{wanted or 'по умолчанию'} (устройств: {len(names)})")
 
 
@@ -105,9 +124,32 @@ def _assistant_ai(settings: Settings, status: Callable[[], str]) -> Check:
         return Check("Нейросеть для разговоров", OK, f"Ollama, модель {settings.ai.model}")
     if state == "not_installed":
         return Check("Нейросеть для разговоров", WARN, f"Ollama запущена, но модели {settings.ai.model} нет",
-                     f"ollama pull {settings.ai.model}. Без неё разговоры не работают, команды работают.")
+                     f"ollama pull {settings.ai.model}. Без неё разговоры не работают, команды работают.",
+                     "ollama_pull" if _MODEL_NAME.fullmatch(settings.ai.model or "") else "")
     return Check("Нейросеть для разговоров", WARN, "Ollama не запущена или не установлена",
-                 "Необязательно: https://ollama.com/download. Без неё разговоры не работают, команды работают.")
+                 "Необязательно: https://ollama.com/download. Без неё разговоры не работают, команды работают.",
+                 "ollama_start" if ollama_program() else "ollama_download")
+
+
+def _at_work(health) -> list[Check]:
+    """Her voice and her hearing as they run now (the crash catcher's record, health.py): a part that failed lately, or
+    that she stopped restarting, with a button that starts it again."""
+    from .i18n import T
+
+    rows = []
+    for part, name, noun, action in (("voice", "Сбои голоса", T("голос", "the voice"), "restart_voice"),
+                                     ("hearing", "Сбои слуха", T("слух", "hearing"), "restart_hearing")):
+        state, error = health.state(part)
+        if state == "ok":
+            rows.append(Check(name, OK, T("нет", "none")))
+        elif state == "warn":
+            rows.append(Check(name, WARN, T(f"недавно был сбой, {noun} перезапустился сам: {error}",
+                                            f"a recent failure, {noun} restarted by itself: {error}"), "", action))
+        else:
+            rows.append(Check(name, FAIL, T(f"{noun} остановлен после нескольких сбоев подряд: {error}",
+                                            f"{noun} stopped after failing several times in a row: {error}"),
+                              T("Кнопка справа запускает его снова.", "The button on the right starts it again."), action))
+    return rows
 
 
 def _memory(settings: Settings, available_gb: Callable[[], float]) -> Check:
@@ -168,7 +210,8 @@ def _read_run_key() -> str | None:
 
 def run_checks(settings: Settings, *, character=None, devices: Callable[[], list[str]] | None = None,
                ai_status: Callable[[], str] | None = None, power=None, data: Path | None = None,
-               autostart: Callable[[], str | None] = _read_run_key, available_gb: Callable[[], float] = _available_gb) -> list[Check]:
+               autostart: Callable[[], str | None] = _read_run_key, available_gb: Callable[[], float] = _available_gb,
+               health=None) -> list[Check]:
     """Every probe is injectable (tests); the defaults look at this computer."""
     from .power import read_power
 
@@ -201,7 +244,7 @@ def run_checks(settings: Settings, *, character=None, devices: Callable[[], list
         _battery(settings, power if power is not None else read_power()),
     ]
     auto = _autostart(settings, autostart)
-    checks = checks + ([auto] if auto else [])
+    checks = checks + ([auto] if auto else []) + (_at_work(health) if health is not None else [])
     from . import i18n
 
     return [english(c) for c in checks] if i18n.en() else checks
@@ -211,14 +254,15 @@ def run_checks(settings: Settings, *, character=None, devices: Callable[[], list
 
 _NAMES_EN = {"Программа": "Program", "Python": "Python", "Папка данных": "Data folder", "Распознавание речи": "Speech recognition",
              "Голос": "Voice", "Микрофон": "Microphone", "Память": "Memory", "Нейросеть для разговоров": "Language model",
-             "Персонаж": "Character", "Батарея": "Battery", "Автозапуск": "Start with Windows"}
+             "Персонаж": "Character", "Батарея": "Battery", "Автозапуск": "Start with Windows",
+             "Сбои голоса": "Voice failures", "Сбои слуха": "Hearing failures"}
 _TEXT_EN: tuple[tuple[str, object], ...] = (
     (r"(.+) работает только в Windows", r"\1 runs on Windows only"), (r"Нужна Windows 10 или 11\.", "Windows 10 or 11 is needed."),
     (r"Проверено на 3\.12; другая версия может не поставить библиотеки\.", "Tested on 3.12; another version may fail to install the libraries."),
     (r"Нет права записи: настройки и таймеры сохраняться не будут\.", "No write access: settings and timers won't be saved."),
-    (r"Запустите setup\.bat \(или scripts\\setup_models\.py --stt qwen\)\. Без неё она ничего не слышит\.",
-     r"Run setup.bat (or scripts\\setup_models.py --stt qwen). Without it she hears nothing."),
-    (r"Запустите setup\.bat: он ставит голос Piper\.", "Run setup.bat: it installs the Piper voice."),
+    (r"Меню трея → «Дополнительно» → «Настроить заново…»: поставит модель слуха под этот компьютер\. Без неё она ничего не слышит\.",
+     "Tray menu → Advanced → \"Set up again…\": it installs a hearing model that suits this PC. Without one she hears nothing."),
+    (r"Меню трея → «Дополнительно» → «Настроить заново…»: поставит голос Piper\.", "Tray menu → Advanced → \"Set up again…\": it installs the Piper voice."),
     (r"Выключите «Голос дрона \(преобразование RVC\)» в меню трея: тогда говорит обычный Piper\. "
      r"Пока голос не загрузился, она отвечает только текстом в пузыре\.",
      "Switch the voice to Plain (Piper) in the tray menu. Until a voice loads, she answers in the bubble only."),
@@ -280,7 +324,8 @@ def _english_text(text: str) -> str:
 
 def english(check: Check) -> Check:
     """A check worded in English (the probes themselves are the same)."""
-    return Check(_NAMES_EN.get(check.name, check.name), check.status, _english_text(check.detail), _english_text(check.fix))
+    return Check(_NAMES_EN.get(check.name, check.name), check.status, _english_text(check.detail), _english_text(check.fix),
+                 check.action)
 
 
 def verdict(checks: list[Check]) -> str:
@@ -317,6 +362,73 @@ def report(checks: list[Check], redact: bool = True) -> str:
         home = str(Path.home())
         text = text.replace(home, "~").replace(home.replace("\\", "/"), "~")
     return text
+
+
+# ------------------------------------------------------------------ the fixes that need no running app
+
+_MODEL_NAME = re.compile(r"[\w.\-]+(?::[\w.\-]+)?(?:/[\w.\-]+(?::[\w.\-]+)?)?")  # "granite3.3:2b": never a shell's words
+OLLAMA_PAGE = "https://ollama.com/download"
+
+
+def _start_detached(args: list[str], console: bool = False) -> None:
+    import subprocess
+
+    flags = (subprocess.CREATE_NEW_CONSOLE if console else subprocess.CREATE_NO_WINDOW) if sys.platform == "win32" else 0
+    subprocess.Popen(args, creationflags=flags, close_fds=True)
+
+
+def _open_target(target: str) -> None:
+    if target.startswith("http"):
+        import webbrowser
+
+        webbrowser.open(target)
+    else:
+        os.startfile(target)  # noqa: S606 - "ms-settings:" pages: Windows opens its own settings
+
+
+launch: Callable[[list[str], bool], None] = _start_detached  # tests put fakes here: no program is ever started by them
+open_target: Callable[[str], None] = _open_target
+
+
+def ollama_program() -> str:
+    """Ollama's own program (its tray app starts the server), or its command; "" when it is not installed."""
+    local = os.environ.get("LOCALAPPDATA", "")
+    for candidate in (Path(local) / "Programs" / "Ollama" / "ollama app.exe", Path(local) / "Programs" / "Ollama" / "ollama.exe"):
+        if local and candidate.is_file():
+            return str(candidate)
+    import shutil
+
+    return shutil.which("ollama") or ""
+
+
+def run_fix(action: str, settings: Settings) -> str:
+    """A one-click fix of the readiness window that needs no running app. The words of the result."""
+    from .i18n import T
+
+    if action == "mic_privacy":
+        open_target("ms-settings:privacy-microphone")
+        return T("Открыла настройки микрофона Windows: разрешите его классическим приложениям.",
+                 "Opened the Windows microphone settings: allow it for desktop apps.")
+    if action == "ollama_download":
+        open_target(OLLAMA_PAGE)
+        return T("Открыла страницу загрузки Ollama.", "Opened the Ollama download page.")
+    if action == "ollama_start":
+        program = ollama_program()
+        if not program:
+            open_target(OLLAMA_PAGE)
+            return T("Ollama не найдена: открыла страницу загрузки.", "Ollama is not installed: opened its download page.")
+        launch([program] if program.lower().endswith("app.exe") else [program, "serve"], False)
+        return T("Запускаю Ollama: через несколько секунд нажмите «Проверить снова».",
+                 "Starting Ollama: press “Check again” in a few seconds.")
+    if action == "ollama_pull":
+        model, program = settings.ai.model or "", ollama_program()
+        if not _MODEL_NAME.fullmatch(model) or not program:
+            return T("Не получилось: проверьте название модели в настройках.", "Could not: check the model's name in the settings.")
+        command = str(Path(program).with_name("ollama.exe")) if program.lower().endswith("app.exe") else program
+        launch(["cmd", "/k", command, "pull", model], True)  # a console window: the user sees the download and can close it
+        return T(f"Открыла окно загрузки модели {model}: там видно, сколько осталось.",
+                 f"Opened a window downloading {model}: it shows how much is left.")
+    return ""
 
 
 def cli() -> int:

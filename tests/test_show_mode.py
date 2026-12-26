@@ -36,6 +36,11 @@ def window(tmp_path, monkeypatch):
     w.close()
 
 
+def _ink(colour):
+    from dronedesk.ui.dialogs import ink_of
+    return ink_of(QColor(colour).name())  # the player darkens her colour for the grey panel
+
+
 def _until(done, seconds=4.0):
     end = time.time() + seconds
     while not done() and time.time() < end:
@@ -64,15 +69,15 @@ def test_the_soundtrack_dresses_the_player_and_other_music_does_not(window):
     for album, (first, _second) in SHOW.items():
         window.track = _track(album)
         window._dress(animate=False)
-        assert window._accent == QColor(first) and window._wash.value == 1.0
+        assert window._accent == QColor(first) and window._wash.value == 1.0  # the show keeps its bright colours on the night panel
     window.set_character("n", animate=False)  # another drone does not change the album's colours
     assert window._accent == QColor(SHOW["volume3"][0])
     window.track = _track(builtin=False)
     window._refresh()
-    _until(lambda: window._accent == QColor(accent_for("n")) and window._wash.value == 0.0)
+    _until(lambda: window._accent == QColor(_ink(accent_for("n"))) and window._wash.value == 0.0)
     window.track, window.cfg.show_look = _track(), False
     window._dress(animate=False)
-    assert window._accent == QColor(accent_for("n")) and own != window._accent
+    assert window._accent == QColor(_ink(accent_for("n"))) and own != window._accent
 
 
 def test_a_new_song_of_the_show_comes_with_a_glitch_which_ends(window):
@@ -137,7 +142,7 @@ def test_another_programs_song_dresses_the_player_too(window, monkeypatch):
     assert not window._spots and not window.title.glitch.on  # the snow and the glitch belong to the show
     assert window.motion.isActive()
     window._on_sessions([], "")
-    _until(lambda: window._look == "" and window._accent == QColor(accent_for(window._character)))
+    _until(lambda: window._look == "" and window._accent == QColor(_ink(accent_for(window._character))))
 
 
 def test_the_volume_slider_moves_the_program_that_is_shown(window, monkeypatch):
@@ -393,3 +398,15 @@ def test_the_search_is_switched_on_once_for_an_old_settings_file():
 
 def teardown_module():
     i18n.set_language("ru")
+
+
+def test_the_show_turns_the_player_dark_and_other_music_keeps_the_grey(window):
+    from dronedesk.ui.player_parts import grey
+
+    window.set_character("uzi", animate=False)
+    window.track = _track("pilot")
+    window._dress(animate=False)
+    assert grey("BG").lightness() < 60  # night
+    window.track = _track(builtin=False)
+    window._dress(animate=False)
+    assert grey("BG").lightness() > 150  # the grey windows of the rest of the program

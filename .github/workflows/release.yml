@@ -1,0 +1,39 @@
+# Builds the full download for a version tag: the source at that tag plus the extra files of the previous full download.
+name: Release
+on:
+  push:
+    tags: ["v3*"]
+permissions:
+  contents: write
+jobs:
+  full-download:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BASE: v2.0.1
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build
+        run: |
+          mkdir ../out ../old
+          gh release download "$BASE" -D ../old
+          git archive --format=zip --prefix=DroneDesk/ -o "../out/DroneDesk-$TAG-full.zip" "$TAG"
+          cp ../old/DroneDesk-V2-artwork.zip ../out/DroneDesk-artwork.zip
+          python3 - <<'PY'
+          import os, subprocess, zipfile
+          base, tag = os.environ["BASE"], os.environ["TAG"]
+          tracked = set(subprocess.check_output(["git", "-c", "core.quotepath=off", "ls-tree", "-r", "--name-only", base], text=True).splitlines())
+          with zipfile.ZipFile("../old/DroneDesk-V2.0.1-full.zip") as old, zipfile.ZipFile(f"../out/DroneDesk-{tag}-full.zip", "a") as new:
+              have, added = set(new.namelist()), 0
+              for name in old.namelist():
+                  if name.endswith("/") or name in have or name.removeprefix("DroneDesk/") in tracked:
+                      continue
+                  new.writestr(name, old.read(name)); added += 1
+          print(added, "extra files")
+          assert added == 375, added
+          PY
+      - name: Publish
+        run: gh release create "$TAG" ../out/*.zip --verify-tag --latest --title "DroneDesk V3 (beta)" --notes-file .github/release-notes.md

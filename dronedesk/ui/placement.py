@@ -1,4 +1,4 @@
-"""Where the avatar window goes when its picture changes size."""
+"""Where the avatar window goes when its picture changes size, and where the windows around her stand."""
 
 from __future__ import annotations
 
@@ -96,6 +96,13 @@ def next_to(her: Area, size: tuple[int, int], area: Area, gap: int = 4) -> tuple
     return clamped((x, y), size, area)
 
 
+def beside_her(her: Area, below: int, size: tuple[int, int], area: Area) -> tuple[int, int]:
+    """Where the player stands when it follows the avatar's window `her` (player.follow_avatar, and its picture on the
+    settings' Player page): beside her desk, not beside the tail under it (`below`); whole inside `area`."""
+    left, top, right, bottom = her
+    return clamped(next_to((left, top, right, bottom - below - 6), size, area), size, area)
+
+
 def beside(anchor: Area, size: tuple[int, int], area: Area, gap: int = 8) -> tuple[int, int]:
     """Top-left corner of a popup next to `anchor` (the tray icon, a click), whole inside `area`: above it when there is
     room, else below; centred on it and pushed in from the sides. Works for a taskbar on any edge."""
@@ -106,3 +113,73 @@ def beside(anchor: Area, size: tuple[int, int], area: Area, gap: int = 8) -> tup
         y = max(anchor[3], area[1]) + gap
     inner = (area[0] + gap, area[1] + gap, area[2] - gap, area[3] - gap)
     return clamped((x, y), size, inner)
+
+
+def chat_spot(her: Area, size: tuple[int, int], area: Area, avoid: Area | None = None, gap: int = 8) -> tuple[int, int]:
+    """Top-left corner of the chat beside the avatar's window `her` (docs/V3_PLAN.md Part B): on her left, else on her
+    right, else above her, else beyond the player; never over her and, when there is any other room, never over the
+    player (`avoid`). Bottoms aligned with hers on the sides. Whole inside `area`."""
+    (left, top, right, bottom), (w, h) = her, size
+
+    def overlaps(x: int, y: int, box: Area | None) -> bool:
+        return box is not None and not (x + w <= box[0] or x > box[2] or y + h <= box[1] or y > box[3])
+
+    candidates = [(left - gap - w, bottom - h + 1), (right + gap, bottom - h + 1), ((left + right) // 2 - w // 2, top - gap - h)]
+    if avoid is not None:
+        candidates += [(avoid[0] - gap - w, bottom - h + 1), (avoid[2] + gap, bottom - h + 1)]
+    for x, y in candidates:
+        if x < area[0] or x + w - 1 > area[2]:
+            continue  # no room on that side
+        if y < area[1] and y == candidates[2][1]:
+            continue  # no room above her
+        spot = clamped((x, y), size, area)
+        if not overlaps(*spot, her) and not overlaps(*spot, avoid):
+            return spot
+    return clamped(candidates[0], size, area)
+
+
+def _covers(a: Area, b: Area) -> bool:
+    return not (a[2] < b[0] or a[0] > b[2] or a[3] < b[1] or a[1] > b[3])
+
+
+def type_spot(her: Area, size: tuple[int, int], area: Area, below: int = 0, avoid: list[Area] | tuple = (),
+              gap: int = 6) -> tuple[int, int]:
+    """Top-left corner of the typing box (the user's wish of 25.12.2026: a field by her, her answer in her own bubble).
+    Under her desk when there is room, else over her head, centred on her and slid along the edge of the screen; beside
+    her when neither has room. `below`: the room under her desk inside her window (a tail). Whole inside `area`, never
+    over her and, when there is any other room, never over what is in `avoid` (the player)."""
+    (left, top, right, bottom), (w, h) = her, size
+    desk = bottom - below
+    middle = (left + right) // 2 - w // 2
+    candidates = [(middle, desk + gap), (middle, top - gap - h), (left - gap - w, desk - h + 1), (right + gap, desk - h + 1)]
+    for i, (x, y) in enumerate(candidates):
+        if y < area[1] or y + h - 1 > area[3]:
+            continue  # no room under or over her
+        if i >= 2 and (x < area[0] or x + w - 1 > area[2]):
+            continue  # no room on that side
+        x, y = clamped((x, y), size, area)
+        spot = (x, y, x + w - 1, y + h - 1)
+        if i >= 2 and _covers(spot, her):
+            continue
+        if not any(_covers(spot, other) for other in avoid):
+            return x, y
+    return clamped(candidates[1], size, area)
+
+
+def step_aside(box: Area, others: list[Area], area: Area, gap: int = 4) -> Area:
+    """`box` moved up or down, as little as it takes, so that it covers none of `others` (the player, the typing box)
+    and stays whole inside `area`. Unchanged when it covers none of them, or when there is no such place."""
+    left, top, right, bottom = box
+    h = bottom - top + 1
+
+    def covers_one(y: int) -> bool:
+        return any(_covers((left, y, right, y + h - 1), other) for other in others)
+
+    if not covers_one(top):
+        return box
+    tries = [other[1] - gap - h for other in others] + [other[3] + gap + 1 for other in others]
+    tries = [y for y in tries if area[1] <= y and y + h - 1 <= area[3] and not covers_one(y)]
+    if not tries:
+        return box
+    y = min(tries, key=lambda y: abs(y - top))
+    return left, y, right, y + h - 1

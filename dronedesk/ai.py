@@ -22,6 +22,7 @@ import os
 import re
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from contextlib import contextmanager
@@ -378,19 +379,24 @@ class LocalAI:
         """Load the model into memory in the background - called the moment DroneDesk is woken,
         so a cold model is already loading while the user is still speaking."""
         def go():
-            self._loading = self.config.model
+            started = time.perf_counter()
             try:
                 body = json.dumps({"model": self.config.model, "prompt": "", "keep_alive": KEEP_ALIVE}).encode()
                 request = urllib.request.Request(f"{self.config.url}/api/generate", data=body,
                                                  headers={"Content-Type": "application/json"})
                 with urllib.request.urlopen(request, timeout=120) as response:  # noqa: S310
                     response.read()
+                took = time.perf_counter() - started
+                if took >= 1.0:  # a model already in memory answers in a few hundredths: only a real load is worth a line
+                    log.info("language model loaded in %.1f s", took)
             except Exception as error:  # noqa: BLE001
                 log.info("warm-up failed: %s", error)
             finally:
                 self._loading = ""
 
-        if self.config.enabled and self.status == "ready":
+        # Her name comes with every partial of the phrase: one load at a time, never a queue of them in Ollama.
+        if self.config.enabled and self.status == "ready" and not self._loading:
+            self._loading = self.config.model
             threading.Thread(target=go, name="dronedesk-ai-warmup", daemon=True).start()
 
     # -------------------------------------------------------------- chat
@@ -417,9 +423,11 @@ class LocalAI:
         log.info("model leaked its instructions; reply suppressed (%d chars)", len(full))
         return CLARIFY
 
-    def ask(self, text: str, on_sentence: Callable[[str], None], cancel: threading.Event) -> Proposal | str | None:
+    def ask(self, text: str, on_sentence: Callable[[str], None], cancel: threading.Event,
+            on_piece: Callable[[str], None] | None = None) -> Proposal | str | None:
         """Stream a reply. Returns a Proposal (validated by the caller), the full spoken
-        text, or None if cancelled/failed. on_sentence receives each finished sentence."""
+        text, or None if cancelled/failed. on_sentence receives each finished sentence; `on_piece` (the chat, docs/V3_PLAN.md
+        Part B) each piece of a spoken answer as the model writes it, never anything of an action."""
         self._proposed = None
         talk = is_small_talk(text)
         rules = (TALK_PROMPT_EN if i18n.en() else TALK_PROMPT) if talk else SYSTEM_PROMPT_EN if i18n.en() else SYSTEM_PROMPT
@@ -458,6 +466,8 @@ class LocalAI:
                         # "{" or "web.youtube..." is an action, buffered and never spoken
                         mode = "json" if full.lstrip().startswith("{") or _CALL_START.match(full) else "speech"
                     if mode == "speech":
+                        if on_piece is not None and piece:
+                            on_piece(piece)  # as it comes: the chat shows it at the speed it is really written
                         pending += piece
                         parts = _SENTENCE_END.split(pending)
                         for sentence in parts[:-1]:

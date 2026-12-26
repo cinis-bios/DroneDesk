@@ -58,10 +58,15 @@ SHIFT = (9, 18)  # J's working day: opened after 9, closed after 18, on weekdays
 RARE_CHANCE = 0.015  # a plain "Готово." becomes one of her rare lines
 STARTUP_RARE_CHANCE = 0.02
 SWITCH_ABOUT_CHANCE = 0.7  # a new drone speaks of the one she took over from (her other line otherwise)
+GLANCE_GAP_S = 2700.0  # one remark about the screen in 45 minutes at most (docs/IDEAS_PLAN.md item 10)
+GLANCE_SAME_S = 3 * 3600.0  # and one about the same kind of window in three hours
+LATE = (2, 5)  # "still awake at 3 a.m.": local hours
+SWITCH_TALK_CHANCE = 0.25  # the drone leaving says her goodbye in her own voice first (docs/IDEAS_PLAN.md item 9)
 
 COOLDOWN_S = {
     "switch_spam": 600.0, "switch_back": 300.0, "switch_midwork": 300.0, "repeat_many": 1800.0, "streak": 3600.0,
     "welcome_back": 7200.0, "called_often": 1800.0, "rare": 3600.0, "chain": 1800.0, "usage_week": 6 * 86400.0,
+    "switch_talk": 1800.0, "glance": GLANCE_GAP_S,
 }
 SWITCH_SPAM = (4, 300.0)  # this many switches within this many seconds
 SWITCH_BACK_S = 900.0
@@ -518,6 +523,47 @@ class Hidden:
         if about and self._has(about) and self.rng.random() < SWITCH_ABOUT_CHANCE:
             return Beat(r.pick(about), react=body)
         return Beat(r.pick("avatar_switch"), react=body)
+
+    def glance(self, kind: str) -> str:
+        """Her line when a game or a video has just come to the front ("game" / "video"), or when the user is still at the
+        computer at 3 a.m. ("late"); "" when the gate says no. The late one is the night's own line: once a night, shared
+        with the night remark after a command, and allowed through the night quiet; the others never at night."""
+        if not self.unsolicited():
+            return ""
+        if kind == "late":
+            local = self.local_now()
+            key = f"night:{local.date().isoformat()}"
+            if not LATE[0] <= local.hour < LATE[1] or key in self._once or not self._has("night_first"):
+                return ""
+            self._once.add(key)
+            return self._pick("night_first")
+        category = f"glance@{kind}"
+        if self.night() or not self._ready("glance") or not self._ready(f"glance:{kind}", GLANCE_SAME_S) or not self._has(category):
+            return ""
+        self._fire("glance")
+        self._fire(f"glance:{kind}")
+        return self._pick(category)
+
+    def switch_talk(self, previous_id: str, recorded: Callable[[str, str], bool]) -> tuple[str, str]:
+        """Drones talk to each other (docs/IDEAS_PLAN.md item 9), rarely: the drone leaving says one of her goodbyes, then
+        the new one says her line about exactly that drone. Both lines are their own, written for them from the
+        documents; the goodbye must be one she has recorded (`recorded(drone_id, line)`), so it is her voice, never a
+        stranger's reading. ("", "") when it does not happen: gate, night, a cooldown, the dice, or no such lines."""
+        if not previous_id or not self.unsolicited() or self.night() or not self._ready("switch_talk"):
+            return "", ""
+        from .voicelines import lines_for
+
+        reply_key = f"avatar_switch@{previous_id}"
+        if not self._has(reply_key) or self.rng.random() >= SWITCH_TALK_CHANCE:
+            return "", ""
+        from . import i18n
+
+        goodbyes = [line for line in lines_for(previous_id, "en" if i18n.en() else "ru").get("farewell", ())
+                    if recorded(previous_id, line)]
+        if not goodbyes:
+            return "", ""
+        self._fire("switch_talk")
+        return self.rng.choice(goodbyes), self.reactions.pick(reply_key)
 
     # -------------------------------------------------------------- results
 

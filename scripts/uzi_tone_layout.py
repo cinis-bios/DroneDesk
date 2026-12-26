@@ -24,11 +24,14 @@ GROUP_TONE = {
         egg@best egg@secret egg@arrive about@solver world@copper9 world@drones
         topic@dogs topic@pen topic@glasses topic@handshake topic@manga topic@plan
         unusual@fly unusual@food unusual@selfdestruct time@day time@evening time@night
-        startup_night startup_rare report_end usage_week switch_midwork night_first""",
+        startup_night startup_rare report_end usage_week switch_midwork night_first
+        journal memory_review watch_set watch_fired phone_sent
+        glance@game glance@video""",
     SUHAYA: """startup startup_morning time@morning failure unknown confusion idle compliment criticism thanks
         repeat repeat_many app_again sleep quiet_on delay switch_spam switch_back about_unknown
         egg@real egg@sing egg@glitch about@v about@j about@cyn avatar_switch@j avatar_switch@cyn
-        world@humans world@company topic@basement topic@sun topic@oil topic@prom topic@gala chain@railgun.no""",
+        world@humans world@company topic@basement topic@sun topic@oil topic@prom topic@gala chain@railgun.no
+        always_on rules_locked watch_stopped""",
     GORYACHAYA: """failure_again frustration egg@annoyed alarm battery_low battery_ok rare streak
         topic@railgun chain@railgun.1 chain@railgun.2 chain@railgun.3""",
     SHIROKAYA: """about@n about@nori about@khan about@tessa about@thad about@lizzy world@colony unusual@meaning

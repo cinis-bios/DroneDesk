@@ -2,11 +2,25 @@
 
 [English README](../README.md)
 
-**Голосовой помощник для рабочего стола Windows, который живёт на экране в виде персонажа.** Всё работает на вашем компьютере: распознавание речи, голос и нейросеть. Облачных сервисов и ключей нет.
+**Голосовой помощник для рабочего стола Windows, который живёт на экране в виде персонажа.** Всё работает на вашем компьютере: распознавание речи, голос и нейросеть. Облако и ключи не нужны; облачная модель агента и ответы с телефона выключены, пока вы сами их не включите.
 
-*English in short: DroneDesk is a local, Russian-speaking voice assistant for Windows. A small animated character sits on your desktop, wakes by name or hotkey, understands spoken commands (apps, media, timers, notes, schedule, Word/Excel, Google pages, system controls), speaks back in its own voice, and answers questions with a local LLM through Ollama. Speech recognition (Qwen3-ASR or GigaAM), speech synthesis (Piper, optionally XTTS-v2 or RVC) and the language model all run on your machine; nothing is sent to a cloud. This is a fan project for Murder Drones characters and is not affiliated with Glitch Productions. The character artwork and the fan-made voice models are not part of this repository (see "Чего в репозитории нет").*
+*English in short: DroneDesk is a local, Russian-speaking voice assistant for Windows. A small animated character sits on your desktop, wakes by name or hotkey, understands spoken commands (apps, media, timers, notes, schedule, Word/Excel, Google pages, system controls), speaks back in its own voice, and answers questions with a local LLM through Ollama. Speech recognition (Qwen3-ASR or GigaAM), speech synthesis (Piper, optionally XTTS-v2 or RVC) and the language model all run on your machine; nothing is sent to a cloud. This is a fan project for Murder Drones characters and is not affiliated with Glitch Productions. The character artwork (by MegBanned) comes with the release download; the drones' own voices are not included (see "Чего в комплекте нет").*
 
 > Это фан-проект по мультсериалу Murder Drones. С Glitch Productions не связан. Персонажи принадлежат их правообладателям.
+
+## Новое в V3 (бета)
+
+- **Первый запуск с вопросами:** окно смотрит на компьютер и скачивает только нужные модели (уровни «Лёгкий», «Средний», «Высокий»).
+- **Агент:** задачи из нескольких шагов на локальной модели; для каждого действия правило «Можно», «Спросить» или «Никогда», и журнал.
+- **Диктовка в любое окно:** `Ctrl+Alt+D`. **Написать ей:** `Ctrl+Alt+C`.
+- **Экран:** «что на экране», «покажи кнопку сохранить», «нажми кнопку сохранить». Esc дважды останавливает.
+- **Слежение и повторы:** «скажи, когда закончится загрузка», «каждые 10 минут сделай скриншот».
+- **Фокус, пересказ и перевод скопированного,** музыка по настроению, ответы с телефона через вашего бота в Telegram (выключены).
+- Окна, меню в трее и плеер принимают цвет выбранного дрона.
+
+Самые новые функции проверены тестами, но вживую почти не опробованы.
+
+![V3](images/v3-overview.png)
 
 ## Что умеет
 
@@ -36,18 +50,22 @@
 
 ## Установка
 
+Проще всего: скачайте `DroneDesk-...-full.zip` из [последнего релиза](https://github.com/cinis-bios/DroneDesk/releases/latest) (с персонажами),
+распакуйте и запустите `setup.bat`. Из исходников:
+
 ```
-git clone <адрес этого репозитория>
-cd dronedesk
+git clone https://github.com/cinis-bios/DroneDesk.git
+cd DroneDesk
 setup.bat
 ```
 
 Что делает `setup.bat`:
 1. создаёт окружение Python (`.venv`) и ставит библиотеки из `requirements.txt`;
-2. предлагает выбрать распознавание речи: **Qwen3-ASR** (точнее, 3,9 ГБ, около 2 с на фразу) или **GigaAM** (быстрее, 0,6 ГБ, грубее с именами). Перед каждой загрузкой пишет, что и откуда скачивается;
-3. скачивает голос Piper (63 МБ);
-4. печатает отчёт готовности: что установлено, чего нет и что делать;
-5. создаёт ярлык **DroneDesk** на рабочем столе и в меню «Пуск».
+2. ставит картинки персонажей, если рядом есть папка `artwork` (она есть в полном архиве);
+3. ищет видеокарту NVIDIA;
+4. создаёт ярлык **DroneDesk** на рабочем столе и в меню «Пуск»;
+5. открывает DroneDesk: окно первого запуска задаёт несколько вопросов и скачивает распознавание речи (**GigaAM**, 0,6 ГБ, или
+   **Qwen3-ASR**, 3,9 ГБ, точнее), голос Piper (63 МБ) и, по желанию, модель для разговоров. Размеры видны до загрузки.
 
 После этого запускайте ярлык. Первый запуск покажет заставку и выбор дрона; загрузка моделей занимает около минуты.
 
@@ -58,13 +76,13 @@ setup.bat
 
 Проверка в любой момент: `.venv\Scripts\python.exe -m dronedesk --check` или меню в трее → Ещё → Дополнительно → «Проверка готовности…».
 
-## Чего в репозитории нет
+## Чего в комплекте нет
 
-Эти части нельзя класть в публичный репозиторий, поэтому они ставятся отдельно:
-
-- **Картинки персонажей.** Арт мини-версий нарисовала **MegBanned** ([@megbanned](https://instagram.com/megbanned)) и разрешила использовать в приложении при указании авторства; перекладывать его в репозиторий или сборку без её согласия нельзя. Без картинок рисуется встроенный запасной портрет. Если у вас есть набор `.pngRemix`, импортируйте его: `.venv\Scripts\python.exe scripts\import_mini_pack.py <путь>`.
-- **Голоса дронов (RVC).** Это чужие фан-модели без указанных авторов и условий, в репозиторий не входят. Без них говорит обычный голос Piper. XTTS-образцы голосов делаются из RVC-моделей и поэтому тоже не публикуются.
-- **Модели речи** скачиваются при установке с Hugging Face (см. `THIRD_PARTY_NOTICES.md`).
+- **Голоса дронов.** Модели голосов и записанные ими реплики подражают актёрам, авторы и условия неизвестны, поэтому они не
+  публикуются. Без них говорит обычный голос Piper. Свои модели можно добавить в окне первого запуска.
+- **Модели речи и разговора** скачиваются при первом запуске с Hugging Face и через Ollama.
+- **Картинки персонажей** лежат в архиве релиза, а не среди исходников. Нарисовала **MegBanned** ([@megbanned](https://instagram.com/megbanned)),
+  распространяются с её разрешения, с указанием авторства.
 
 ## Если что-то не работает
 
@@ -218,21 +236,10 @@ Google Календаря, вставьте в Настройки → «Расп
 ## Установка: подробности
 
 1. Установите **Python 3.12** с https://www.python.org/downloads/windows/ (галочка «Add python.exe to PATH»).
-2. Запустите **`setup.bat`**. Он создаст окружение, установит библиотеки и модели речи. Распознавание речи он
-   предложит выбрать (Enter = первое; то же без вопросов: `scripts\setup_models.py --stt qwen|gigaam|both`):
-   - **Qwen3-ASR-1.7B** (int4, ~3,9 ГБ, huggingface.co/andrewleech/qwen3-asr-1.7b-onnx, Apache-2.0): точнее с короткими
-     именами и английскими словами в русской фразе, около 2 с на фразу на процессоре. Программа настроена на него;
-   - **GigaAM-Multilingual** (int8, ~592 МБ, huggingface.co/istupakov, MIT): быстрее (~0,3 с), грубее с именами;
-   - голос: `ru_RU-dmitri-medium` (~63 МБ, piper-voices; берётся из старой NORI 1, если она есть рядом).
-   Перед каждой загрузкой пишется, что и откуда скачивается; уже скачанное не трогается. В конце `setup.bat` печатает
-   отчёт готовности (то же: `.venv\Scripts\python.exe -m dronedesk --check` или меню в трее → Дополнительно →
-   «Проверка готовности…»): что установлено, чего нет и что делать. Отчёт ничего не записывает и не скачивает.
-3. **Необязательно — для разговоров:** установите [Ollama](https://ollama.com/download) и выполните
-   `ollama pull granite4.1:3b` (~2,5 ГБ). Без неё все команды работают, она просто не будет болтать.
-
-**Чего в комплекте нет.** Картинки персонажей (арт MegBanned, см. THIRD_PARTY_NOTICES.md) и голоса дронов (фан-модели RVC, `.venv-rvc`
-и `models/rvc`) в проект не входят и ставятся отдельно: пока их нет, рисуется запасной портрет и говорит обычный голос
-Piper. Отчёт готовности скажет об этом отдельной строкой.
+2. Запустите **`setup.bat`**: он ставит библиотеки и открывает DroneDesk, а окно первого запуска скачивает выбранные модели.
+   Без окна: `.venv\Scripts\python.exe scripts\setup_models.py --stt qwen|gigaam|both`. Пройти вопросы заново: меню в трее →
+   Ещё → Дополнительно → «Настроить заново…».
+3. **Для разговоров** установите [Ollama](https://ollama.com/download).
 
 ## Запуск и управление
 

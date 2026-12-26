@@ -103,4 +103,13 @@ def _moment(text: str, now: float) -> int | None:
     from ..commands.when import parse_when
 
     when = parse_when(text, now)
+    if (when is None or when.moment is None) and re.search(r"[a-z]", text.lower()) and not re.search(r"[а-яё]", text.lower()):
+        # The model writes English moments in English mode ("in 10 minutes", "tomorrow at 9"): through the same bridge
+        # that English voice commands take into Russian.
+        from ..commands.english import duration_ru, normalize_en, when_ru
+
+        words = normalize_en(text)
+        later = re.fullmatch(r"in (.+)", words)
+        russian = (f"через {duration_ru(later.group(1))}" if later and duration_ru(later.group(1)) else None) or when_ru(words)
+        when = parse_when(russian, now) if russian else None
     return int(when.moment) if when is not None and when.moment is not None else None

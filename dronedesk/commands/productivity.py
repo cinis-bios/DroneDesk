@@ -195,6 +195,12 @@ class ProductivityRules:
     # ================================================================ agenda
 
     def _p_agenda(self, t: str) -> Outcome | None:
+        # The morning brief (briefing.morning): "доброе утро" is the whole phrase, so a greeting with a question after it
+        # ("доброе утро, как дела") is still answered as a greeting.
+        if re.fullmatch(r"(?:ну )?(?:доброе утро|доброго утра|с добрым утром)(?: (?:тебе|всем))?|"
+                        r"утренн\w+ (?:сводк\w+|брифинг\w*|отч[её]т\w*)|(?:сделай|дай|расскажи)(?: мне)? утренн\w+ (?:сводк\w+|брифинг\w*)|"
+                        r"что у меня (?:с утра|на утро)", t):
+            return Call("briefing.morning", {}, intent="briefing.morning")
         m = re.fullmatch(r"(?:какие|что)(?: у меня)?(?: за)? (?:задачи|дела)(?: на| в)? (?P<day>сегодня|завтра)|"
                          r"расскажи(?: мне)?(?: что)?(?: у меня)? (?:сегодня|на сегодня)|расскажи (?:про|о) (?:сегодня|моем дне|моём дне)|"
                          r"(?:какой|какие)(?: у меня)? план\w* на (?P<day2>сегодня|завтра)|(?:сделай|дай)(?: мне)? (?:сводку|брифинг)(?: на сегодня)?|"
@@ -316,6 +322,7 @@ class ProductivityRules:
         what = m.group("what")
         if re.search(r"\b(?:в интернете|в гугле|в google|в яндексе|в сети|на ютубе|на youtube|письм\w*|почт\w*)\b", what):
             return None
+        period, what = period_of(what)
         where = folder_of(what)
         types = types_of(what)
         file_word = re.search(r"\b(?:файл\w*|документ\w*|pdf|пдф|word|ворд|excel|эксель|таблиц\w*|презентаци\w*|отчет\w*|отчёт\w*)\b", what)
@@ -333,6 +340,10 @@ class ProductivityRules:
             params["types"] = sorted(types)
         if where:
             params["where"] = where
+        if period:
+            params["period"] = period
+            if words:
+                params["newest"] = True  # a time was said: the newest of that time, no question
         if m.group("last") and words:
             params["newest"] = True  # "последний": the newest one, no question
         if verb == "открой":
@@ -346,6 +357,14 @@ class ProductivityRules:
             return Plan([Step("files.find", params, optional=True), Step("gdrive.search", {"query": words}, optional=True)],
                         intent="files.find_everywhere")
         return Call("files.find", params, intent="files.find")
+
+    def _p_reveal(self, t: str) -> Outcome | None:
+        """"Покажи его в папке": the file just found or opened, in Explorer, selected."""
+        if re.fullmatch(r"(?:покажи|открой)(?: мне)?(?: (?:его|ее|её|этот файл|файл|документ))? в (?:его |ее |её |своей )?папке|"
+                        r"открой папку(?: где| в которой)? (?:с ним|с ней|с этим файлом|с файлом|он лежит|она лежит|лежит)|"
+                        r"где (?:он|она|этот файл) лежит", t):
+            return Call("files.reveal", {}, intent="files.reveal")
+        return None
 
     def _p_open_about(self, t: str) -> Outcome | None:
         """"открой документ про маркетинг": a subject, not a file name (that stays office.open_file's "открой документ
@@ -452,11 +471,31 @@ _FILE_NOISE = re.compile(r"\b(?:файл\w*|документ\w*|word|ворд|ex
                          r"самое|этот|эту|все|всё|какой нибудь|какой-нибудь)\b")
 
 
+_PERIODS = (
+    (r"(?:за |с )?(?:сегодня|сегодняшн\w*)|(?:from )?today", "today"),
+    (r"(?:за |с )?(?:вчера|вчерашн\w*)|(?:from )?yesterday", "yesterday"),
+    (r"(?:с|на|за|от) прошл\w+ недел\w*|прошлонедельн\w*|(?:from |of )?last week", "last_week"),
+    (r"(?:с|на|за|от) эт\w+ недел\w*|(?:from |of )?this week", "this_week"),
+    (r"(?:с|в|за|от) прошл\w+ месяц\w*|(?:from |of )?last month", "last_month"),
+    (r"(?:с|в|за|от) эт\w+ месяц\w*|(?:from |of )?this month", "this_month"),
+)
+_EN_NOISE = re.compile(r"\b(?:about|from|the|my|called|named|of|on|with|a|an|for)\b")
+
+
+def period_of(what: str) -> tuple[str, str]:
+    """("last_week", the words without it) for "презентацию с прошлой недели про дроны"; ("", what) when no time is said."""
+    for pattern, period in _PERIODS:
+        m = re.search(rf"\b(?:{pattern})\b", what)
+        if m:
+            return period, re.sub(r"\s+", " ", what[:m.start()] + " " + what[m.end():]).strip()
+    return "", what
+
+
 def _file_words(what: str) -> str:
     """The name part of "документ про aerocash" -> "aerocash"; "таблицу расходов" -> "расходов"."""
     if re.search(r"\bотчет\w*|\bотчёт\w*", what) and not re.sub(r"\bотч[её]т\w*", "", _FILE_NOISE.sub(" ", what)).strip():
         return "отчет"
-    return re.sub(r"\s+", " ", _FILE_NOISE.sub(" ", what)).strip()
+    return re.sub(r"\s+", " ", _EN_NOISE.sub(" ", _FILE_NOISE.sub(" ", what))).strip()
 
 
 __all__ = ["ProductivityRules", "NoMatch"]

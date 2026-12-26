@@ -14,6 +14,7 @@ from ..knowledge import Knowledge
 from ..schedule import REPEATS, Schedule, clock_of, day_name
 from ..timers import spell_seconds
 from . import winapi
+from ..i18n import T
 from .base import Param, Registry, Result, Risk, Tool
 
 log = logging.getLogger("dronedesk.personal")
@@ -25,10 +26,17 @@ def register_knowledge(registry: Registry, store: Knowledge) -> None:
     def remember(fact: str) -> Result:
         return Result.done("Запомнила." if store.remember(fact) else "Я это уже знаю.")
 
-    def recall() -> Result:
-        if not store.facts:
-            return Result.done("Пока ничего. Скажи: запомни, что…")
-        return Result.done("Я помню: " + "; ".join(store.facts[-8:]) + ".")
+    def recall(what: str = "") -> Result:
+        """One sentence (docs/V3_PLAN.md F5), never the raw list: how many, the newest, and the Memory window opens with
+        all of them. The facts themselves go to the model as data. "как меня зовут": the name alone."""
+        from ..journal import memory_review, name_answer
+
+        facts = list(store.facts)
+        if what == "name":
+            return Result.done(name_answer(facts), data={"facts": facts[-8:]})
+        if not facts:
+            return Result.done(memory_review([]))
+        return Result.done(memory_review(facts), data={"count": len(facts), "facts": facts[-8:], "open": "memory"})
 
     def forget(about: str) -> Result:
         gone = store.forget(about)
@@ -36,6 +44,13 @@ def register_knowledge(registry: Registry, store: Knowledge) -> None:
 
     def forget_all() -> Result:
         return Result.done(f"Забыла всё, что знала: {store.forget_everything()}.")
+
+    def forget_day() -> Result:
+        """"Забудь это": the day she noted last (docs/IDEAS_PLAN.md item 8)."""
+        gone = store.forget_last_day()
+        if gone is None:
+            return Result.fail("Я ничего не записывала только что.")
+        return Result.done(T(f"Забыла: {gone.what}.", f"Forgot {gone.en}."))
 
     def add_task(text: str) -> Result:
         store.add_task(text)
@@ -73,8 +88,10 @@ def register_knowledge(registry: Registry, store: Knowledge) -> None:
         return Result.done(f"Удалила заметки: {store.clear_notes()}.")
 
     registry.register(Tool("memory.remember", "Запомнить факт о пользователе", remember, {"fact": Param(str)}))
-    registry.register(Tool("memory.recall", "Сказать, что известно о пользователе", recall))
+    registry.register(Tool("memory.recall", "Сказать, что известно о пользователе", recall,
+                           {"what": Param(str, required=False, choices=("", "name"))}))
     registry.register(Tool("memory.forget", "Забыть факт", forget, {"about": Param(str)}))
+    registry.register(Tool("memory.forget_day", "Забыть только что записанное событие дня", forget_day))
     registry.register(Tool("memory.forget_all", "Забыть все факты", forget_all, risk=Risk.HIGH,
                            confirm_text=lambda _p: "Забыть всё, что я о тебе знаю?"))
     registry.register(Tool("tasks.add", "Добавить задачу", add_task, {"text": Param(str)}))

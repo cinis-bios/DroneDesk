@@ -15,16 +15,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 
 from ..media import library
 from . import winapi
-from .base import Param, Registry, Result, Tool
+from .base import Access, Param, Registry, Result, Tool
 
 log = logging.getLogger("dronedesk.media")
 
 # The DroneDesk player (dronedesk/ui/player.py), set by the application: an object with .hub (PlayerHub) and .window
 # (MediaPlayer). None in tests and when the player is switched off.
 PLAYER = None
+HISTORY = None  # media.history.PlayHistory: what played lately ("что это была за песня?")
 LAST_APP = {"id": ""}  # the session the user last controlled by voice
 
 
@@ -238,6 +240,49 @@ def now_playing() -> Result:
         return Result.fail("Сейчас ничего не играет.")
     title, artist = info
     return Result.done(f"Играет «{title}»" + (f", {artist}." if artist else "."))
+
+
+def play_mood(mood: str = "calm") -> Result:
+    """"Включи что-нибудь спокойное / энергичное": the user's own songs, measured (media/moods.py), a third of them."""
+    p, err = _player()
+    if err:
+        return err
+    w = p.window
+    ready = getattr(w, "library_ready", None)
+    if ready is not None and not ready.wait(20):
+        return Result.fail("Ещё читаю папки с музыкой. Скажи ещё раз через минуту.")
+    moods = getattr(w, "moods", None)
+    if moods is None:
+        return Result.fail("Подбор музыки по настроению сейчас выключен.")
+    count = p.hub.call(lambda: w.play_mood(mood))
+    if count:
+        return Result.done("Включаю спокойное из твоей музыки." if mood == "calm" else "Включаю энергичное из твоей музыки.",
+                           data={"count": count})
+    if moods.busy():
+        return Result.fail(f"Ещё слушаю твою музыку: разобрала {moods.done} из {moods.total}. Попробуй чуть позже.")
+    return Result.fail("Мало своей музыки, чтобы выбрать по настроению: нужно хотя бы шесть песен в папках с музыкой.")
+
+
+def recent(count: int = 1) -> Result:
+    """"Что это была за песня?" (count 1): the one before what plays now, or the last one; "последние песни": a few."""
+    played = HISTORY.recent() if HISTORY is not None else []
+    if not played:
+        return Result.fail("Я пока не помню, что играло.")
+    if count <= 1:
+        now_title = ""
+        if PLAYER is not None:
+            try:
+                info = PLAYER.hub.call(PLAYER.window.now_playing)
+                now_title = info[0] if info else ""
+            except Exception:  # noqa: BLE001
+                now_title = ""
+        before = [p for p in played if p.title != now_title] or played
+        last = before[0]
+        clock = time.strftime("%H:%M", time.localtime(last.at))
+        return Result.done(f"До этого играла {last.label()} (в {clock}).", data={"title": last.title, "artist": last.artist})
+    shown = played[:min(count, 5)]
+    return Result.done("Недавно играли: " + "; ".join(p.label() for p in shown) + ".",
+                       data={"titles": [p.title for p in shown]})
 
 
 # ------------------------------------------------------------------ the DroneDesk player
@@ -500,6 +545,10 @@ def register(registry: Registry) -> None:
         {"seconds": Param(int, minimum=-24 * 3600, maximum=24 * 3600)},
     ))
     registry.register(Tool("media.now_playing", "Сказать, что сейчас играет", lambda: now_playing()))
+    registry.register(Tool("media.recent", "Сказать, что играло до этого", lambda count=1: recent(count),
+                           {"count": Param(int, required=False, minimum=1, maximum=20)}, access=Access.READ))
+    registry.register(Tool("player.mood", "Включить спокойную или энергичную музыку из своих папок", play_mood,
+                           {"mood": Param(str, choices=("calm", "energetic"))}, access=Access.LOCAL))
     registry.register(Tool("player.album", "Включить свою музыку с компьютера: альбом, волюм или папку по названию",
                            play_album, {"query": Param(str, required=False, max_length=120,
                                                        description="«volume 1», название альбома; пусто = всё")}))

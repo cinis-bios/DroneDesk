@@ -106,6 +106,18 @@ def has_russian(text: str) -> bool:
     return bool(_CYRILLIC.search(text))
 
 
+_EN_QUOTED = re.compile(r"“[^”]*”")
+_LATIN = re.compile(r"[A-Za-z]")
+
+
+def english_with_names(text: str) -> bool:
+    """Her English with the user's own Russian names in it ("Clicked “Файл”.", "Oh, I'm seeing File Explorer, in the
+    “Загрузки” folder."): every Russian letter sits inside “…”, the quotes of her English (her Russian uses «…»), and
+    the rest is English. No catalog knows such a sentence, and none is needed: it is said as it is."""
+    outside = _EN_QUOTED.sub("", text)
+    return not has_russian(outside) and bool(_LATIN.search(outside))
+
+
 # English sentences of hers that carry a Russian name ("Opening Википедия."). A text is localized more than once on its
 # way to the bubble and the voice; the second time such a sentence looked untranslated and was thrown away, and she said
 # "I can't say that in English yet" about a command she had just carried out (nori.log, 13.11.2026).
@@ -123,12 +135,12 @@ def localize(text: str, kind: str = "") -> str:
 
     lines_out: list[str] = []
     for line in text.split("\n"):
-        if not has_russian(line):
+        if not has_russian(line) or english_with_names(line):
             lines_out.append(line)
             continue
         kept: list[str] = []
         for sentence in _SENTENCE.split(line.strip()):
-            if not has_russian(sentence):
+            if not has_russian(sentence) or english_with_names(sentence):
                 kept.append(sentence)
                 continue
             english = translate_sentence(sentence)

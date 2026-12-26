@@ -43,6 +43,12 @@ CACHE_S = 45.0
 FORBIDDEN_PARTS = ("windows", "program files", "program files (x86)", "programdata", "$recycle.bin", "system volume information")
 
 
+def _select_in_explorer(path: str) -> None:
+    import subprocess
+
+    subprocess.Popen(["explorer.exe", f"/select,{path}"])  # noqa: S603,S607 - Windows' own Explorer, a checked path
+
+
 @dataclass
 class Found:
     path: Path
@@ -126,11 +132,13 @@ def types_of(words: str) -> set[str] | None:
 class FileManager:
     def __init__(self, extra: Iterable[str] = (), projects: Callable[[], list[str]] | None = None,
                  opener: Callable[[str], None] | None = None, recycler: Callable[[Path], bool] | None = None,
-                 roots: dict[str, Path] | None = None, clock: Callable[[], float] = time.time) -> None:
+                 roots: dict[str, Path] | None = None, clock: Callable[[], float] = time.time,
+                 revealer: Callable[[str], None] | None = None) -> None:
         self._roots = roots  # tests give their own; otherwise the Windows known folders
         self.extra = [Path(p) for p in extra]
         self.projects = projects or (lambda: [])
         self.opener = opener or _startfile
+        self.revealer = revealer or _select_in_explorer  # "покажи в папке": Explorer opens with the file selected
         self.recycler = recycler or _to_recycle_bin
         self.clock = clock
         self._cache: dict[str, tuple[float, list[Found]]] = {}
@@ -208,9 +216,10 @@ class FileManager:
         return found
 
     def search(self, words: str = "", types: set[str] | None = None, where: str | None = None, limit: int = 10,
-               folders: bool = False) -> list[Found]:
+               folders: bool = False, after: float | None = None, before: float | None = None) -> list[Found]:
         """Newest first. `words`: every word's stem must be in the file name (or path, for project folders);
-        `where`: a root key ("downloads"); `folders`: look for folders instead of files."""
+        `where`: a root key ("downloads"); `folders`: look for folders instead of files; `after` / `before`: changed
+        within that time (timestamps; "на прошлой неделе")."""
         roots = self.roots()
         chosen = {where: roots[where]} if where and where in roots else roots
         stems = [w[:max(3, len(w) - 2)] for w in _words(words)]
@@ -222,6 +231,8 @@ class FileManager:
                 continue
             for item in self._listing(key, root):
                 if types and item.path.suffix.lower() not in types:
+                    continue
+                if (after is not None and item.modified < after) or (before is not None and item.modified >= before):
                     continue
                 name = _norm(item.path.stem)
                 if stems and not all(s in name for s in stems):
@@ -288,6 +299,12 @@ class FileManager:
         if target.suffix.lower() in RUNS_CODE and not target.is_dir():
             raise RunsCode(target.suffix.lower())
         self.opener(str(target))
+        return target
+
+    def reveal(self, path: str | Path) -> Path:
+        """Explorer, in the file's folder, with the file selected. Reads nothing, changes nothing."""
+        target = self.check(path)
+        self.revealer(str(target))
         return target
 
     def create_folder(self, parent: str | Path, name: str) -> Path:

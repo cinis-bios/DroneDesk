@@ -28,6 +28,7 @@ from .normalize import normalize
 from .outcomes import Ask, Call, Compound, NoMatch, Outcome, Plan, Reply  # noqa: F401 - the outcomes are imported from here everywhere
 from .parsers import (clock_time, format_number, parse_duration, parse_keys, parse_level, parse_timestamp, seconds_until,
                       split_duration)
+from .partf import PartFRules
 from .productivity import ProductivityRules
 from .workspace import WorkspaceRules
 
@@ -56,7 +57,7 @@ _MEDIA = r"(?:видео|ролик\w*|клип\w*|музык\w*|трек\w*|п�
 _SEEK = r"(?:поставь|перемотай|промотай|перейди|начни|включи|запусти|воспроизведи|мотни|давай)"
 
 
-class Engine(ProductivityRules, WorkspaceRules):
+class Engine(ProductivityRules, WorkspaceRules, PartFRules):
     def __init__(self, resolver: Resolver, clock: Callable[[], float] = time.time, music: str = "youtube") -> None:
         self.resolver = resolver
         self.clock = clock
@@ -74,8 +75,10 @@ class Engine(ProductivityRules, WorkspaceRules):
             ("assistant.repeat", self._repeat),
             ("assistant.quiet", self._quiet),
             ("assistant.easter", self._easter),
+            ("part_f", self._part_f),  # docs/V3_PLAN.md Part F: the journal, rules by voice, watches (commands/partf.py)
             ("context.follow_up", self._follow_up),
             ("productivity.reminders", self._p_reminders),
+            ("focus", self._focus),
             ("timer", self._timer),
             ("system.battery", self._battery),
             ("calc", self._calc),
@@ -98,6 +101,7 @@ class Engine(ProductivityRules, WorkspaceRules):
             ("workspace.clipboard", self._clipboard),
             ("workspace.editing", self._editing),
             ("workspace.windows", self._window_moves),
+            ("player.mood", self._mood_music),
             ("player.playlists", self._named_playlist),
             ("memory.save", self._remember),
             ("memory.forget", self._forget),
@@ -109,9 +113,11 @@ class Engine(ProductivityRules, WorkspaceRules):
             ("media.play", self._play),
             ("media.next", self._next),
             ("media.previous", self._previous),
+            ("media.recent", self._recent_songs),
             ("media.now_playing", self._now_playing),
             ("media.seek_relative", self._seek_relative),
             ("media.seek", self._seek),
+            ("screen", self._screen),
             ("keys.press", self._press),
             ("keys.type", self._type),
             ("system.screenshot", self._screenshot),
@@ -124,6 +130,7 @@ class Engine(ProductivityRules, WorkspaceRules):
             ("telegram.open_chat", self._telegram_chat),
             ("music", self._music),
             ("web.youtube", self._youtube),
+            ("productivity.reveal", self._p_reveal),
             ("productivity.files", self._p_files),
             ("productivity.web", self._p_web),
             ("web.search", self._search),
@@ -198,9 +205,13 @@ class Engine(ProductivityRules, WorkspaceRules):
             calls.append(call)
         return calls[0] if len(calls) == 1 else Compound(calls)
 
+    # Steps about herself that a routine may hold (docs/IDEAS_PLAN.md item 4: "study time" = notes, music, quiet mode on):
+    # they change nothing outside her and ask nothing.
+    ROUTINE_SELF = frozenset({"assistant.quiet"})
+
     def _custom_step(self, step: str) -> Call | None:
         """One step as a tool call, or None: only a plain command counts. Not a question, not a command to her
-        herself ("спи", "стоп"), not one of those that always go alone with their own confirmation."""
+        herself ("спи", "стоп") except quiet mode, not one of those that always go alone with their own confirmation."""
         readings = [simplify(step)]
         ru = english.to_russian(step)
         if ru:
@@ -209,6 +220,8 @@ class Engine(ProductivityRules, WorkspaceRules):
             if not text:
                 continue
             outcome = self._single(text)
+            if isinstance(outcome, Call) and outcome.tool in self.ROUTINE_SELF:
+                return outcome
             if isinstance(outcome, Call) and outcome.tool not in self._SOLO and not outcome.tool.startswith("assistant."):
                 return outcome
         return None
@@ -377,6 +390,27 @@ class Engine(ProductivityRules, WorkspaceRules):
                         r"|что ты (?:сказал\w*|говорил\w*)(?: только что)?|как ты сказал\w*", t):
             return Call("assistant.repeat", intent="assistant.repeat")
         return None
+
+    _FOCUS = r"(?:режим\s+)?(?:фокус\w*|фокусировк\w*)"
+
+    def _focus(self, t: str) -> Outcome | None:
+        """Focus mode (dronedesk/focus.py): "фокус на 50 минут", "выключи фокус", "сколько осталось фокуса"."""
+        if re.fullmatch(rf"(?:выключи|останови|заверши|отмени|закончи|сними|хватит)\s+{self._FOCUS}|{self._FOCUS}\s+(?:выключи|стоп|всё|все)", t):
+            return Call("focus.stop", intent="focus.stop")
+        if re.fullmatch(rf"сколько\s+(?:еще\s+|ещё\s+)?(?:осталось\s+)?(?:до\s+конца\s+)?{self._FOCUS}(?:\s+осталось)?", t):
+            return Call("focus.status", intent="focus.status")
+        m = re.fullmatch(rf"(?:включи|начни|запусти|давай|поставь)?\s*{self._FOCUS}(?:\s+(?P<rest>на\s+.+))?", t)
+        if not m:
+            return None
+        rest = m.group("rest") or ""
+        if not rest:
+            return Call("focus.start", {}, intent="focus.start")
+        seconds = parse_duration(rest)
+        if seconds is None:
+            return Ask("На сколько минут фокус?", lambda a: (Call("focus.start", {"minutes": max(5, round(parse_duration(a) / 60))},
+                                                                   intent="focus.start") if parse_duration(a) else
+                                                              Reply("Не поняла, на сколько.", ok=False)))
+        return Call("focus.start", {"minutes": max(5, min(240, round(seconds / 60)))}, intent="focus.start")
 
     def _timer(self, t: str) -> Outcome | None:
         """Timers ("таймер на 5 минут"), reminders ("напомни через час позвонить маме") and alarms ("будильник на 7:30")."""
@@ -673,6 +707,30 @@ class Engine(ProductivityRules, WorkspaceRules):
 
     # ---------------------------------------------------------------- media
 
+    # Words that can only mean a mood of music; the weak ones ("тихую", "быструю") only next to "музыку"/"что-нибудь", so
+    # "давай быстрее" or "включи тихий режим" never start music.
+    _CALM = r"спокойн\w*|расслабляющ\w*|лаунж|чилл\w*"
+    _CALM_WEAK = r"медленн\w*|тих\w*|мягк\w*"
+    _ENERGETIC = r"энергичн\w*|бодр\w*|заводн\w*|танцевальн\w*|ритмичн\w*|драйвов\w*|в[её]сел\w*"
+    _ENERGETIC_WEAK = r"быстр\w*|громк\w*"
+    _MUSIC = r"музык\w*|песн\w*|трек\w*|мелоди\w*"
+    _FOR_CALM = r"для\s+(?:отдыха|сна|релакса|расслабления|учёбы|учебы|работы|чтения)"
+    _FOR_ENERGY = r"для\s+(?:тренировки|спорта|бега|зарядки|танцев|уборки)"
+
+    def _mood_music(self, t: str) -> Outcome | None:
+        """"Включи что-нибудь спокойное" / "поставь бодрую музыку" / "музыку для тренировки": a list from the user's own
+        songs (media/moods.py)."""
+        verb = r"(?:включи|поставь|запусти|сыграй)\s+(?:мне\s+)?"
+        some = r"что[\s-]?(?:нибудь|то)\s+"
+        tail = rf"(?:\s+(?:{self._MUSIC}|из\s+мо(?:ей|их)\s+\w+))*"
+        for mood, strong, weak, purpose in (("calm", self._CALM, self._CALM_WEAK, self._FOR_CALM),
+                                             ("energetic", self._ENERGETIC, self._ENERGETIC_WEAK, self._FOR_ENERGY)):
+            if (re.fullmatch(rf"{verb}(?:{some})?(?:{strong}){tail}", t)
+                    or re.fullmatch(rf"{verb}(?:{some}(?:{weak})|(?:{weak})\s+(?:{self._MUSIC})){tail}", t)
+                    or re.fullmatch(rf"{verb}(?:{some}|(?:{self._MUSIC})\s+)?{purpose}", t)):
+                return Call("player.mood", {"mood": mood}, intent="player.mood")
+        return None
+
     def _named_playlist(self, t: str) -> Outcome | None:
         """Saving a playlist must precede the general 'remember X as Y' rule."""
         verb = r"(?:включи|включить|поставь|запусти|запустить|давай|играй|сыграй)"
@@ -796,6 +854,20 @@ class Engine(ProductivityRules, WorkspaceRules):
             return Call("media.previous", intent="media.previous")
         return None
 
+    def _recent_songs(self, t: str) -> Outcome | None:
+        """"Что это была за песня?" / "что играло до этого" and "последние песни" (media/history.py)."""
+        if re.fullmatch(r"(?:а\s+)?(?:что|какая)\s+(?:это\s+)?(?:была|был|играла|играл)\s+(?:за\s+)?(?:песня|трек|музыка)"
+                        r"(?:\s+(?:до\s+этого|перед\s+этой|только\s+что))?"
+                        r"|(?:что\s+(?:за\s+)?|какая\s+|какой\s+)(?:песня|трек)\s+(?:была|играла|был|играл)(?:\s+(?:до\s+этого|перед\s+этой|только\s+что))?"
+                        r"|что\s+(?:играло|было)\s+(?:до\s+этого|перед\s+этим|только\s+что)"
+                        r"|как\s+называлась\s+(?:эта\s+|та\s+|прошлая\s+|предыдущая\s+)?(?:песня|трек)", t):
+            return Call("media.recent", {}, intent="media.recent")
+        if re.fullmatch(r"(?:что|какие\s+песни|какие\s+треки)\s+(?:играло|играли|звучало)\s+(?:сегодня|недавно)"
+                        r"|(?:покажи\s+|назови\s+)?(?:последние|недавние)\s+(?:песни|треки)"
+                        r"|что\s+я\s+слушал\w*\s+(?:сегодня|недавно)", t):
+            return Call("media.recent", {"count": 5}, intent="media.recent")
+        return None
+
     def _now_playing(self, t: str) -> Outcome | None:
         if re.search(r"\b(что (сейчас |это )?(играет|за (песня|трек|музыка))|какая (это )?песня|что за песня)\b", t):
             return Call("media.now_playing", intent="media.now_playing")
@@ -843,6 +915,33 @@ class Engine(ProductivityRules, WorkspaceRules):
                 return Reply("Хорошо, не перематываю.", ok=False)
 
             return Ask(f"{amount} — это минуты или секунды?", resume)
+        return None
+
+    # --------------------------------------------------------------- the screen (docs/V3_PLAN.md Part C)
+
+    _ROLE = r"(?P<role>кнопк[ауие]|пол[еяю]|пункт(?: меню)?|вкладк[ауие]|ссылк[ауие]|флажок|галочк[ауие])"
+
+    def _screen(self, t: str) -> Outcome | None:
+        if re.fullmatch(r"(?:скажи |расскажи )?(?:что|чего) (?:сейчас |там )?(?:у меня )?(?:есть |открыто )?на экране|"
+                        r"что ты (?:там |сейчас )?видишь(?: на экране)?|(?:прочитай|опиши|посмотри на|глянь на) (?:мой |этот )?экран|"
+                        r"что (?:в|на) (?:этом )?окне", t):
+            return Call("screen.read", intent="screen.read")
+        m = re.fullmatch(rf"(?:покажи|покажи мне|где|найди на экране|покажи где)(?: находится| тут| здесь)? {self._ROLE}\s+(?P<name>.+)", t)
+        if m:
+            return Call("screen.point", {"name": f"{m['role']} {m['name']}"}, intent="screen.point")
+        m = re.fullmatch(rf"(?:нажми|нажать|кликни|щелкни|щёлкни|ткни)(?: на| по)? {self._ROLE}\s+(?P<name>.+)", t)
+        if m and parse_keys(m["name"]) is None:
+            return Call("screen.click", {"name": f"{m['role']} {m['name']}"}, intent="screen.click")
+        m = re.fullmatch(r"(?:кликни|щелкни|щёлкни|ткни)(?: по| на)?\s+(?P<name>.+)|нажми на\s+(?P<name2>.+)", t)
+        if m:
+            name = m["name"] or m["name2"]
+            keys = parse_keys(name)
+            if keys is not None:
+                return Call("keys.press", {"keys": keys}, intent="keys.press")
+            return Call("screen.click", {"name": name}, intent="screen.click")
+        m = re.fullmatch(rf"(?:напечатай|введи|впиши|набери) (?P<text>.+?) (?:в|во) {self._ROLE}\s+(?P<name>.+)", t)
+        if m:
+            return Call("screen.type", {"text": m["text"], "name": f"{m['role']} {m['name']}"}, intent="screen.type")
         return None
 
     # ----------------------------------------------------------------- keys

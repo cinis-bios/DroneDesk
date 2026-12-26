@@ -377,6 +377,38 @@ def _switch(who: str | None) -> str | None:
     return f"переключись на {_NAME_RU[drone]}" if drone else None
 
 
+def _rules_phrase(text: str | None) -> str | None:
+    """"never delete files" -> "никогда не удаляй файлы"; an attempt to loosen keeps its meaning (it is refused)."""
+    from ..rules_voice import english_phrase
+
+    return english_phrase(text or "")
+
+
+_NUMBER_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "ten": 10, "fifteen": 15,
+                 "twenty": 20, "thirty": 30, "forty": 40, "forty five": 45, "sixty": 60, "ninety": 90}
+
+
+def _repeat_ru(g) -> str | None:
+    """"every 10 minutes take a screenshot" -> "каждые 10 минут сделай скриншот"; "every half hour remind me to drink water"
+    -> "каждые полчаса напоминай drink water" (the user's own words of a reminder stay as they were said)."""
+    unit, rest = (g["unit"], g["rest"]) if g["unit"] else (g["unit1"], g["rest1"])
+    if not unit or not rest:
+        return None
+    if g["unit"]:
+        n = g["n"] or "1"
+        count = int(n) if n.isdigit() else _NUMBER_WORDS.get(n, 0)
+        if not count:
+            return None
+        every = f"{count} " + {"m": "минут", "h": "часов", "s": "секунд"}[unit[0]]
+    else:
+        every = {"minute": "минуту", "hour": "час"}.get(unit, "полчаса")
+    remind = re.fullmatch(r"remind me (?:to |about |of |that )?(?P<what>.+)", rest)
+    if remind:
+        return f"каждые {every} напоминай {remind.group('what')}"
+    ru = _command_ru(rest)
+    return f"каждые {every} {ru}" if ru else None
+
+
 def _with(prefix: str, value: str | None, suffix: str = "") -> str | None:
     return f"{prefix}{value.strip()}{suffix}" if value and value.strip() else None
 
@@ -442,6 +474,27 @@ _RAW_RULES: tuple[tuple[str, "str | Builder"], ...] = (
     (r"(?:stop|enough|shut up|be quiet|quiet|hush|stop talking|never mind|nevermind|cancel that|that is enough)", "стоп"),
     (r"(?:good ?bye|bye|bye bye|see you|see you later|see ya|good night)", "пока"),
     (r"(?:go to sleep|sleep|stop listening|take a rest|rest|go rest|nap)", "спи"),
+    # docs/V3_PLAN.md Part F: the journal in words (F6) and rules by voice (F3, dronedesk/rules_voice.py)
+    (r"(?:what (?:did|have) you (?:do|done|get done|been doing)|what did you run)(?: today| so far(?: today)?| today so far)?|"
+     r"(?:show|open|read)(?: me)? (?:your |the |my )?(?:activity(?: log)?|journal|action log)", "что ты сегодня сделала"),
+    (r"(?P<all>(?:allow|permit|do|run|never|stop|turn|disable|remove|always|ask|switch|enable|use|go|you)\b.*)",
+     lambda g: _rules_phrase(g["all"])),
+    # F4: watches and repeats (dronedesk/watches.py)
+    (r"(?:what are you (?:watching|keeping an eye on|repeating|tracking)|(?:list|show)(?: me)? (?:your |my |the )?(?:watches|repeats))",
+     "что ты отслеживаешь"),
+    (r"(?:stop|quit) (?:watching|tracking)(?: (?P<w>.+))?|(?:stop|cancel|remove) (?:all )?(?:the |my )?(?:watch(?:es)?|repeats?)"
+     r"(?: (?:for |on )?(?P<w2>.+))?|stop reminding me (?:to |about |of )?(?P<w3>.+)",
+     lambda g: "перестань следить" + (f" за {g.first('w', 'w2', 'w3')}" if g.first("w", "w2", "w3") else "")),
+    (r"(?:tell|let) me (?:know )?when (?:the |my |a |this )?downloads? (?:finishes|is (?:done|finished|complete|over)|completes|ends)"
+     r"|(?:tell|let) me (?:know )?when (?:it|the file) (?:finishes|is done) downloading", "скажи когда закончится загрузка"),
+    (r"(?:tell|let) me (?:know )?when (?:a |any )?(?:new )?file (?:appears|shows up|lands|arrives|comes) in (?:the |my )?(?P<w>.+?)(?: folder)?",
+     lambda g: _with("скажи когда в папке ", g["w"], " появится файл")),
+    (r"(?:watch|monitor|keep an eye on) (?:the |my )?(?:folder (?P<w>.+)|(?P<w2>.+?) folder|"
+     r"(?P<w3>downloads|desktop|documents|pictures|music|videos))",
+     lambda g: _with("следи за папкой ", g.first("w", "w2", "w3"))),
+    (r"every (?P<n>\d+|a|an|one|two|three|four|five|six|ten|fifteen|twenty|thirty|forty|forty five|sixty|ninety) "
+     r"(?P<unit>minutes?|hours?|seconds?) (?P<rest>.+)|every (?P<unit1>minute|hour|half hour|half an hour) (?P<rest1>.+)",
+     lambda g: _repeat_ru(g)),
     (r"(?:help|what can you do|what do you do|list (?:of |the )?commands|what commands (?:are there|do you know|do you have)|"
      r"what are your commands)", "что ты умеешь"),
     (r"(?:what time is it(?: now)?|what is the time|tell me the time|time|do you have the time|the time)", "который час"),
@@ -473,6 +526,8 @@ _RAW_RULES: tuple[tuple[str, "str | Builder"], ...] = (
     (r"(?:i did it|i have done it|mark (?:it |that )?(?:as )?(?:done|complete|completed)|it is done)", "отметь как выполненное"),
     (r"(?:what are my tasks|what do i have to do|what is on my plate) (?:for )?(?P<d>today|tomorrow)",
      lambda g: f"какие у меня задачи {day_ru(g['d'])}"),
+    (r"(?:good morning|morning)(?: to you| everyone)?|(?:give me |read me |tell me )?(?:the |my )?morning (?:brief|briefing|summary|report)",
+     "утренняя сводка"),
     (r"(?:sum up|summari[sz]e|wrap up) (?:the |my )?day|(?:the |my )?daily summary|what did i do today|end of day summary",
      "подведи итоги дня"),
     (r"(?:check|show|open)(?: me)? (?:my |the )?(?:calendar|schedule)(?: for (?P<d>today|tomorrow))?",
@@ -507,6 +562,8 @@ _RAW_RULES: tuple[tuple[str, "str | Builder"], ...] = (
     (rf"(?:find|search for|look for|where is)(?: me)?(?: my)?(?: the)?(?P<last> last| latest| newest)? (?P<kind>{_FILE})"
      rf"(?: (?:called|named|about))?(?: (?P<what>.+))?", lambda g: _find_file(g["last"], g["kind"], g["what"])),
     (rf"open (?:the |my )?(?P<kind>{_FILE}) about (?P<what>.+)", lambda g: f"открой {_FILE_RU[g['kind']]} про {g['what']}"),
+    (r"show (?:it|me|the file|that file|this file)(?: to me)? in (?:the |its )?folder|show (?:it )?in (?:the )?folder|"
+     r"open (?:the |its )?folder(?: (?:with it|where it is))?|where is (?:it|the file|that file)(?: saved)?", "покажи в папке"),
     (r"(?:summari[sz]e|sum up) (?:the|this|that|my) (?:document|file)|what is (?:the|this) (?:document|file) about",
      "перескажи документ"),
     # power
@@ -593,6 +650,13 @@ _RAW_RULES: tuple[tuple[str, "str | Builder"], ...] = (
      r"play the previous (?:track|song|video))", "предыдущий трек"),
     (r"(?:what is playing(?: now| right now)?|what song is (?:this|playing)|what is this song|what am i listening to|"
      r"what track is this|which song is this)", "что сейчас играет"),
+    (r"play (?:me )?(?:something |some )?(?:calm|relaxing|chill|slow|quiet|soft)(?: music| songs)?", "включи что-нибудь спокойное"),
+    (r"play (?:me )?(?:something |some )?(?:energetic|upbeat|fast|lively|cheerful|workout|dance|danceable)(?: music| songs)?"
+     r"|play something for (?:a |my )?workout", "включи что-нибудь энергичное"),
+    (r"what was (?:that|the (?:last|previous)) (?:song|track)|what (?:was|played) (?:before (?:this|that)|just now)|"
+     r"what was playing before|what song was (?:that|playing before)", "что это была за песня"),
+    (r"what (?:songs|tracks) (?:played|were playing) (?:today|lately|recently)|(?:show me )?(?:the )?recently played"
+     r"(?: songs| tracks)?|(?:my )?last (?:songs|tracks)|what did i listen to (?:today|lately)", "последние песни"),
     (rf"(?:rewind|go back|skip back|jump back|back) (?:by )?(?P<d>{DURATION})",
      lambda g: _with("перемотай назад на ", duration_ru(g["d"]))),
     (rf"(?:fast forward|skip ahead|skip forward|jump ahead|jump forward|forward|go forward) (?:by )?(?P<d>{DURATION})",
@@ -614,6 +678,16 @@ _RAW_RULES: tuple[tuple[str, "str | Builder"], ...] = (
     (r"(?:brightness down|decrease (?:the )?brightness|lower (?:the )?brightness|make (?:the )?screen darker|darker|dimmer|"
      r"dim (?:the )?screen|turn down (?:the )?brightness)", "убавь яркость"),
     # windows, keys, editing
+    # the screen (docs/V3_PLAN.md Part C): the control's own name is passed through as it is
+    (r"(?:what is|what do you see|what can you see) (?:on )?(?:the |my |this )?screen|what do you see|"
+     r"(?:read|describe|look at) (?:the |my |this )?screen", "что на экране"),
+    (r"(?:show me|point (?:at|to)|where is) (?:the )?(?P<n>.+?) (?:button|field|box|link|tab)",
+     lambda g: _with("покажи кнопку ", g["n"])),
+    (r"(?:click|press|hit|tap|push) (?:on )?(?:the )?(?P<n>.+?) (?:button|link|tab|menu item)",
+     lambda g: _with("нажми кнопку ", g["n"])),
+    (r"(?:type|enter|write) (?P<t>.+?) (?:in|into) (?:the )?(?P<n>.+?) (?:field|box)",
+     lambda g: _pair("напечатай {0} в поле {1}", g["t"], g["n"])),
+    (r"(?:click|tap) (?:on )?(?:the )?(?P<n>.+)", lambda g: _with("кликни ", g["n"])),
     (r"(?:press|hit|push) (?P<k>.+)", lambda g: _press(g["k"])),
     (r"minimi[sz]e(?: (?:the|this) window)?|minimi[sz]e window", "сверни окно"),
     (r"maximi[sz]e(?: (?:the|this) window)?|maximi[sz]e window", "разверни окно"),
@@ -628,6 +702,12 @@ _RAW_RULES: tuple[tuple[str, "str | Builder"], ...] = (
      "перенеси окно на другой экран"),
     (r"(?:(?:move|snap|put) )?(?:the |this )?window (?:to the )?left", "окно влево"),
     (r"(?:(?:move|snap|put) )?(?:the |this )?window (?:to the )?right", "окно вправо"),
+    # focus mode (dronedesk/focus.py)
+    (r"(?:stop|end|turn off|cancel|finish) (?:the )?focus(?: mode| session)?", "выключи фокус"),
+    (r"how (?:much|long) (?:focus )?(?:time )?is left(?: (?:of|in) (?:the )?focus(?: session)?)?|how long until the focus ends",
+     "сколько осталось фокуса"),
+    (rf"(?:start )?(?:a )?focus(?: mode| session)?(?: for (?P<d>{DURATION}))?|(?:let us )?focus for (?P<d2>{DURATION})",
+     lambda g: "фокус" + (" на " + duration_ru(g.first("d", "d2")) if g.first("d", "d2") else "")),
     (r"(?:pin|keep) (?:the |this )?window(?: on top| always on top| above everything)?|always on top", "закрепи окно поверх всех"),
     (r"unpin (?:the |this )?window", "открепи окно"),
     (r"save(?: (?:it|this|the file))?", "сохрани"),
@@ -635,7 +715,12 @@ _RAW_RULES: tuple[tuple[str, "str | Builder"], ...] = (
     (r"paste(?: (?:it|this|that))?", "вставь"),
     (r"select all|select everything", "выдели все"),
     (r"undo(?: that)?", "отмени действие"),
-    (r"(?:read|what is (?:in|on)) (?:the |my )?clipboard|read (?:me )?the clipboard", "прочитай буфер обмена"),
+    (r"(?:read|what is (?:in|on)) (?:the |my )?clipboard|read (?:me )?the clipboard|read (?:me )?what i (?:just )?copied",
+     "прочитай буфер обмена"),
+    (r"(?:summari[sz]e|sum up) (?:what i (?:just )?copied|the clipboard|my clipboard|the copied text)",
+     "перескажи что я скопировал"),
+    (r"translate (?:what i (?:just )?copied|the clipboard|my clipboard|the copied text)(?: (?:into|to) (?P<to>english|russian))?",
+     lambda g: "переведи что я скопировал" + ({"english": " на английский", "russian": " на русский"}.get(g["to"] or "", ""))),
     (r"copy (?:the )?text (?P<t>.+)", lambda g: _with("скопируй текст ", g["t"])),
     (r"(?:type|type out) (?P<t>.+)", lambda g: _with("напечатай ", g["t"])),
     # system
@@ -657,8 +742,10 @@ _RAW_RULES: tuple[tuple[str, "str | Builder"], ...] = (
     (r"(?:mark )?(?:the )?task (?P<t>.+?) (?:as )?(?:done|finished|complete|completed)|(?:complete|finish) (?:the )?task (?P<t2>.+)",
      lambda g: _with("задача ", g.first("t", "t2"), " выполнена")),
     (r"my name is (?P<t>.+)|call me (?P<t2>.+)", lambda g: _with("меня зовут ", g.first("t", "t2"))),
+    (r"(?:what is my name|do you (?:know|remember) my name|do you (?:know|remember) what my name is)", "как меня зовут"),
     (r"(?:what do you know about me|what do you remember about me|what have you remembered)", "что ты обо мне знаешь"),
     (r"forget everything(?: about me)?|forget all about me", "забудь все обо мне"),
+    (r"forget (?:that|it|this|about (?:that|it))|don'?t remember (?:that|it|this)|(?:never mind|scratch) that note", "забудь это"),
     (r"forget (?:about |that )?(?P<t>.+)", lambda g: _with("забудь про ", g["t"])),
     (r"remember (?P<what>.+?) as (?P<alias>.+)",
      lambda g: _pair("запомни {} под названием {}", place_ru(g["what"] or ""), g["alias"])),

@@ -83,7 +83,7 @@ class Steps(QWidget):
                 p.setPen(Qt.NoPen)
                 p.setBrush(QColor(colour[kind]))
                 p.drawEllipse(QPointF(x, y), self.R, self.R)
-                p.setPen(QPen(QColor(dialogs.BG), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.setPen(QPen(QColor(design.tinted(dialogs.BG)), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
                 if kind == "known":
                     p.drawPolyline([QPointF(x - 4.5, y + 0.5), QPointF(x - 1.2, y + 4), QPointF(x + 5, y - 3.6)])
                 elif kind == "new":
@@ -101,8 +101,8 @@ class Steps(QWidget):
                 p.setBrush(QColor(dialogs.accent()))
                 p.drawEllipse(QPointF(x, y), self.R - 1, self.R - 1)
             else:
-                p.setPen(QPen(QColor(dialogs.EDGE), 1.5))
-                p.setBrush(QColor(dialogs.BUTTON))
+                p.setPen(QPen(QColor(design.tinted(dialogs.EDGE)), 1.5))
+                p.setBrush(QColor(design.tinted(dialogs.BUTTON)))
                 p.drawEllipse(QPointF(x, y), self.R - 1, self.R - 1)
 
 
@@ -115,7 +115,7 @@ class NameCalibrationDialog(UtilityDialog):
         self.setWindowTitle(T("Подобрать имя по голосу", "Tune wake word"))
         fill, words = filled(dialogs.accent())
         ink = QColor(dialogs.accent()).lighter(130).name()
-        self.setStyleSheet(style() + f"""
+        self.setStyleSheet(style() + design.tint_sheet(f"""
             QLabel#title {{ font-size: 22pt; font-weight: 600; }}
             QLabel#progress {{ color: {dialogs.DIM}; font-size: 13pt; }}
             QLabel#toSay {{ font-size: 30pt; font-weight: 600; }}
@@ -129,7 +129,7 @@ class NameCalibrationDialog(UtilityDialog):
             QPushButton#primary {{ background: {fill}; color: {words}; border-color: {fill}; font-weight: 600; }}
             QPushButton#primary:focus {{ border: 2px solid {dialogs.TEXT}; padding: 6px 15px; }}
             QPushButton#primary:disabled {{ background: {dialogs.BUTTON}; color: {design.DIM}; border-color: {dialogs.EDGE_SOFT}; }}
-        """)
+        """))
         self.resize(780, 480)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 22, 20, 18)

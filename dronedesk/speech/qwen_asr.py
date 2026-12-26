@@ -48,6 +48,48 @@ def reads_back_the_hint(text: str, hint: str = HINT) -> bool:
     return best >= 4
 
 
+def _merged_decoder(folder: Path) -> Path | None:
+    """The one-session decoder (qwen_merge.py), made the first time it is missing; None if it cannot be."""
+    from .qwen_merge import OUT_NAME
+
+    out = folder / OUT_NAME
+    sources = [folder / "decoder_init.int4.onnx", folder / "decoder_step.int4.onnx"]
+    if out.exists() and all(out.stat().st_mtime >= s.stat().st_mtime for s in sources):
+        return out
+    try:
+        from .qwen_merge import merge
+
+        started = time.perf_counter()
+        merge(folder)
+        log.info("speech decoder merged in %.0f s", time.perf_counter() - started)
+        return out
+    except Exception as error:  # noqa: BLE001 - no onnx package, a read-only folder, another model: two sessions then
+        log.warning("speech decoder not merged (%s: %s)", type(error).__name__, error)
+        return None
+
+
+class _Merged:
+    """The merged decoder answering as the two old sessions did: `prefill` picks the branch, and the branch not taken
+    gets empty stand-ins for its inputs (they are never read)."""
+
+    def __init__(self, session, prefill: bool, blanks: dict) -> None:
+        self.session, self.prefill, self.blanks = session, np.array(prefill), blanks
+
+    def run(self, outputs, feed: dict):
+        return self.session.run(outputs, {**self.blanks, **feed, "prefill": self.prefill})
+
+    @classmethod
+    def pair(cls, session) -> tuple["_Merged", "_Merged"]:
+        shapes = {i.name: i.shape for i in session.get_inputs()}
+        layers, _, heads, _, size = shapes["past_keys"]
+        hidden = shapes["input_embeds"][-1]
+        blanks = {"input_ids": np.zeros((1, 1), np.int64), "audio_features": np.zeros((1, 1, hidden), np.float32),
+                  "audio_offset": np.zeros(1, np.int64), "input_embeds": np.zeros((1, 1, hidden), np.float32),
+                  "past_keys": np.zeros((layers, 1, heads, 0, size), np.float32),
+                  "past_values": np.zeros((layers, 1, heads, 0, size), np.float32)}
+        return cls(session, True, blanks), cls(session, False, blanks)
+
+
 def available(folder: str | Path) -> bool:
     return all((Path(folder) / name).exists() for name in FILES)
 
@@ -125,8 +167,20 @@ class QwenAsr:
         once.log_severity_level = 3
         once.enable_cpu_mem_arena = False
         self.encoder = ort.InferenceSession(str(self.folder / "encoder.int4.onnx"), once, providers=providers)
-        self.init = ort.InferenceSession(str(self.folder / "decoder_init.int4.onnx"), once, providers=providers)
-        self.step = ort.InferenceSession(str(self.folder / "decoder_step.int4.onnx"), options, providers=providers)
+        # The prefill and the step share all 648 decoder weights byte for byte, and two sessions packed them twice (about
+        # 1 GB). One merged decoder holds them once: measured 24.12.2026 on this laptop, 3706 -> 2636 MB, the same text
+        # for every test phrase and no slower. The two old files stay as the way back.
+        merged = _merged_decoder(self.folder)
+        if merged is not None:
+            try:
+                self.init, self.step = _Merged.pair(ort.InferenceSession(str(merged), options, providers=providers))
+                log.info("speech decoder: one merged session")
+            except Exception as error:  # noqa: BLE001 - a broken merged file: the two sessions as before
+                log.warning("merged speech decoder not usable (%s): two sessions", type(error).__name__)
+                merged = None
+        if merged is None:
+            self.init = ort.InferenceSession(str(self.folder / "decoder_init.int4.onnx"), once, providers=providers)
+            self.step = ort.InferenceSession(str(self.folder / "decoder_step.int4.onnx"), options, providers=providers)
         hidden = config["decoder"]["hidden_size"]
         self.embed = np.memmap(self.folder / "embed_tokens.bin", dtype=np.float16, mode="r").reshape(-1, hidden)
         self._encoder_input = self.encoder.get_inputs()[0].name

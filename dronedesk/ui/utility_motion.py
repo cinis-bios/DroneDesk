@@ -7,7 +7,7 @@ from PySide6.QtWidgets import (QDialog, QGraphicsOpacityEffect, QLineEdit, QList
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPixmap
 from shiboken6 import isValid
 
-from .design import BG, ENTER, PRESS, TRANSITION, TEXT
+from .design import BG, ENTER, EXIT, PRESS, TRANSITION, TEXT
 
 SETTLE = QEasingCurve(QEasingCurve.OutQuint)  # a long soft stop: things that travel
 SPRING = QEasingCurve(QEasingCurve.OutBack)  # a touch past the place and back: small things that are pressed or picked
@@ -340,6 +340,40 @@ class UtilityDialog(QDialog):
         if duration(ENTER):
             self._entry.snap(.74)
             self._entry.to(1., ENTER)
+
+    def closeEvent(self, event):
+        """The title-bar cross fades the window out (EXIT ms) before it goes. Esc and a close() from the program stay
+        instant: a keyboard action is never animated, and code sees the window gone at once."""
+        if event.spontaneous() and self._fade_out(self.close):
+            event.ignore()
+            return
+        super().closeEvent(event)
+
+    def _fade_out(self, then) -> bool:
+        """Start the fade that ends in `then`; False when there is nothing to animate (it is then done at once)."""
+        if getattr(self, "_leaving", None) is not None:
+            return True  # already on its way out: a second press changes nothing
+        length = duration(EXIT)
+        if not length or not self.isVisible():
+            return False
+        entry = getattr(self, "_entry", None)
+        if entry is not None:
+            entry.animation.stop()
+        fade = self._leaving = QVariantAnimation(self)
+        fade.setStartValue(float(self.windowOpacity()))
+        fade.setEndValue(0.0)
+        fade.setDuration(length)
+        fade.setEasingCurve(QEasingCurve.OutCubic)  # fast at first: the click is answered at once
+        fade.valueChanged.connect(lambda v: self.setWindowOpacity(float(v)))
+
+        def finish():
+            then()
+            self._leaving = None
+            self.setWindowOpacity(1.0)  # a window opened again starts from its own entrance, not from nothing
+
+        fade.finished.connect(finish)
+        fade.start()
+        return True
 
     def eventFilter(self, obj, event):
         if event.type() == QEvent.FocusIn and isinstance(obj, QLineEdit):

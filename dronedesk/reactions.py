@@ -22,11 +22,14 @@ from .voicelines import CATEGORIES, SLOTS, lines_for
 
 MOOD_S = 120.0  # an emotion fades back to neutral after this long without a new reason
 REPEAT_S = 60.0  # the same command again within this long is "a repeat" (the engine already drops one within 2 s)
+# Looks, not actions: asked again, the answer is about what is there now, so never "Again? Okay." after it (the user
+# asked "what's on the screen" twice and got the remark glued to the answer, 2026-12-25).
+LOOKS = frozenset({"screen.read"})
 WORK_TAILS = {"reminder.add": "reminder_set", "reminder.complete": "task_done", "tasks.finish": "task_done",
               "files.find": "file_found", "files.search_text": "file_found", "docs.new_word": "document_made",
               "docs.save_summary": "document_made", "slides.new": "document_made", "memory.project": "memory_saved",
               "memory.save": "memory_saved"}
-WORK_LEADS = {"briefing.today": "briefing", "briefing.evening": "briefing"}
+WORK_LEADS = {"briefing.today": "briefing", "briefing.evening": "briefing", "memory.list": "memory_review"}
 TAIL_CHANCE = 0.55  # a success gets her remark this often: always would make every answer longer
 SUCCESS_GENERIC = frozenset({"Готово.", "Сделано.", "Выполнено.", "Сделала.", "Ок.", "Хорошо."})
 UNKNOWN = frozenset({"Не поняла команду.", "Не поняла, что нужно сделать.", "Не поняла, что нужно сделать. Скажи подробнее."})
@@ -108,6 +111,9 @@ _MASCULINE = {
     "выключила": "выключил", "сохранила": "сохранил", "свернула": "свернул", "закрыла": "закрыл", "нашлась": "нашёлся",
     "занята": "занят", "готова": "готов", "рада": "рад", "уверена": "уверен", "должна": "должен", "смогла": "смог",
     "могла": "мог", "ответила": "ответил", "ждала": "ждал", "увидела": "увидел", "переключила": "переключил",
+    "перевела": "перевёл", "пересказала": "пересказал", "остановилась": "остановился",
+    # her journal and memory answers (journal.py, docs/V3_PLAN.md F5/F6)
+    "выполнила": "выполнил", "спросила": "спросил", "отказала": "отказал", "запоминала": "запоминал",
 }
 _MASC_RE = re.compile(r"(?<![А-Яа-яЁё])(" + "|".join(sorted(_MASCULINE, key=len, reverse=True)) + r")(?![А-Яа-яЁё])",
                       re.IGNORECASE)
@@ -132,6 +138,70 @@ class Mood:
     reason: str = ""
 
 
+# The lasting mood (IDEAS_PLAN item 3): one number per drone, raised by kindness and lowered by rudeness, drifting back to
+# neutral on its own (half of it gone every LASTING_HALF_LIFE_S: a strong mood is back to neutral in about 10 minutes, a
+# single word of praise in about 5). It only chooses among recorded lines: where a category has a mood-tagged variant
+# ("success~warm"), that one is picked; where it has none, the mood changes nothing. Never a fact, never a model call.
+LASTING_MOODS = ("warm", "neutral", "cold", "hyped")
+LASTING_HALF_LIFE_S = 240.0
+LASTING_LIMIT = 3.0
+TREATMENT = {"compliment": 1.0, "thanks": 0.5, "greeting": 0.25, "criticism": -1.25, "frustration": -0.5,
+             "hushed": -0.5, "ignored": -0.4}
+HYPED_FROM, WARM_FROM, COLD_FROM = 1.75, 0.4, -0.4
+_MOOD_WORDS = {"warm": ("тёплое настроение", "in a warm mood"), "cold": ("прохладное настроение", "in a cool mood"),
+               "hyped": ("в ударе", "fired up")}
+
+
+class LastingMood:
+    def __init__(self, clock: Callable[[], float]) -> None:
+        self.clock = clock
+        self._scores: dict[str, tuple[float, float]] = {}  # drone id -> (score, when it was last set)
+
+    def score(self, who: str) -> float:
+        value, at = self._scores.get(who, (0.0, 0.0))
+        if not value:
+            return 0.0
+        return value * 0.5 ** (max(0.0, self.clock() - at) / LASTING_HALF_LIFE_S)
+
+    def treat(self, who: str, kind: str) -> str:
+        """How she was treated just now ("compliment", "criticism", "ignored"...): the mood it leaves her in."""
+        weight = TREATMENT.get(kind, 0.0)
+        if who and weight:
+            value = max(-LASTING_LIMIT, min(LASTING_LIMIT, self.score(who) + weight))
+            self._scores[who] = (value, self.clock())
+        return self.mood(who)
+
+    def mood(self, who: str) -> str:
+        value = self.score(who)
+        if value >= HYPED_FROM:
+            return "hyped"
+        if value >= WARM_FROM:
+            return "warm"
+        if value <= COLD_FROM:
+            return "cold"
+        return "neutral"
+
+    def words(self, who: str) -> str:
+        """For the tray: "тёплое настроение" ("" when neutral)."""
+        from . import i18n
+
+        pair = _MOOD_WORDS.get(self.mood(who))
+        return i18n.T(*pair) if pair else ""
+
+
+_SOUND = re.compile(r"(?:х+м+|м+-?м+|м+-?х+м+|у+г+у+|а+г+а+|х[аеи](?:-х[аеи])+|х[аеи]+|п+ф+|т+ц+|о+х+|а+х+|э+х+|"
+                    r"h+m+|m+-?h+m+|m+-?m+|uh-huh|mhm|ha(?:-ha)+|he(?:-he)+|hee+|heh|pf+t*|ugh|tsk|ah+|oh+|ooh+|uh+)",
+                    re.IGNORECASE)
+
+
+def sound_only(line: str) -> bool:
+    """A line that is only a sound: a hum, a laugh, a "hm?". It works when heard, not when read."""
+    joined = re.sub(r"[\s.,!?…—–~*]+", " ", line).strip()
+    if not joined:
+        return False
+    return all(_SOUND.fullmatch(w) for w in joined.replace(" - ", "-").split())
+
+
 class Reactions:
     def __init__(self, clock: Callable[[], float], rng: random.Random | None = None, tail_chance: float = TAIL_CHANCE) -> None:
         self.clock = clock
@@ -142,6 +212,8 @@ class Reactions:
         self.profile: Profile | None = None
         self.lines: dict[str, tuple[str, ...]] = {}
         self.mood = Mood()
+        self.lasting = LastingMood(clock)  # per drone; a drone switch keeps each one's own
+        self.text_only: Callable[[], bool] = lambda: False  # her words are read, not heard (the assistant sets it)
         self._recent: dict[str, deque[str]] = {}
         self._fail_streak = 0
         self._last_call: tuple[str, str, float] | None = None  # (tool, params, when) of the last command that worked
@@ -188,6 +260,13 @@ class Reactions:
         self.mood = Mood(emotion, self.clock(), reason or event)
         return emotion
 
+    def treat(self, kind: str) -> str:
+        """How the user treated her (see TREATMENT): her lasting mood moves; it fades back by itself."""
+        return self.lasting.treat(self.character_id, kind)
+
+    def lasting_mood(self) -> str:
+        return self.lasting.mood(self.character_id)
+
     def emotion(self) -> str:
         if self.clock() - self.mood.since > MOOD_S:
             return "neutral"
@@ -221,12 +300,27 @@ class Reactions:
     def pick(self, category: str, **slots: str) -> str:
         """One of her lines for this category, not one of those said lately. "" when she has none. A "slot" category
         only offers lines that keep the fact ({label}, {where}); the placeholders are filled here."""
-        options = self.lines.get(category) or ()
         placeholder = SLOTS.get(category.split("@", 1)[0])
-        if placeholder:
-            options = tuple(o for o in options if placeholder in o)
+
+        def usable(key: str) -> tuple[str, ...]:
+            found = self.lines.get(key) or ()
+            return tuple(o for o in found if placeholder in o) if placeholder else tuple(found)
+
+        options = ()
+        mood = self.lasting_mood() if self.character_id else "neutral"
+        if mood != "neutral":
+            tagged = f"{category}~{mood}"
+            options = usable(tagged)  # her line for this mood, where she has one; none: her usual lines
+            if options:
+                category = tagged
+        options = options or usable(category)
         if not options:
             return ""
+        if self.text_only():
+            # Read, not heard (docs/V3_PLAN.md Part B): a line that is only a sound ("Хм?", "Mm-hm") means nothing on the
+            # screen; her worded lines are used instead. When she has nothing else, the sound is kept as it is written.
+            worded = tuple(o for o in options if not sound_only(o))
+            options = worded or options
         recent = self._recent.setdefault(category, deque(maxlen=max(1, min(6, len(options) - 1))))
         fresh = [o for o in options if o not in recent] or list(options)
         line = self.rng.choice(fresh)
@@ -269,7 +363,7 @@ class Reactions:
             return f"{say} {tail}".strip()
         self._fail_streak = 0
         key = (tool, repr(sorted((params or {}).items())))
-        repeated = (bool(tool) and self._last_call is not None and self._last_call[:2] == key
+        repeated = (bool(tool) and tool not in LOOKS and self._last_call is not None and self._last_call[:2] == key
                     and now - self._last_call[2] <= REPEAT_S)
         self._last_call = (*key, now)
         if repeated:
@@ -299,6 +393,8 @@ class Reactions:
             return f"{say} {self.pick(work)}".strip()  # the tool's sentence first, whole; her remark after it
         if tool in WORK_LEADS and self.lines.get(WORK_LEADS[tool]):
             return f"{self.pick(WORK_LEADS[tool])} {say}".strip()
+        if tool == "memory.recall" and (params or {}).get("what") != "name" and self.lines.get("memory_review"):
+            return f"{self.pick('memory_review')} {say}".strip()  # her review of what she remembers; a name is just said
         if tool.startswith("volume.") and self.rng.random() < often:
             return f"{say} {self.pick('volume')}".strip()
         if tool in ("system.time", "system.date", "system.battery") and self.rng.random() < often:

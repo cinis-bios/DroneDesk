@@ -51,7 +51,7 @@ class ReminderCard(QWidget):
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.Tool | Qt.WindowStaysOnTopHint | Qt.NoDropShadowWindowHint)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.setStyleSheet(_card_style())
+        self.setStyleSheet(design.tint_sheet(_card_style()))
         self._accent = accent()
         self.queue: list[tuple[int, str, str]] = []  # (id, text, related path)
         frame = QFrame(self)
@@ -95,7 +95,7 @@ class ReminderCard(QWidget):
     def restyle(self) -> None:
         """The card lives as long as the app: its title takes the active drone's colour at each showing."""
         if accent() != self._accent:
-            self.setStyleSheet(_card_style())
+            self.setStyleSheet(design.tint_sheet(_card_style()))
             self._accent = accent()
 
 

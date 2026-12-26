@@ -19,8 +19,10 @@ def walk(x, out):
 stock = [i18n.localize(r) for r in REPLIES]  # the short replies of everyday commands: said most
 catalog = [e for _, e in CATALOG if isinstance(e, str)]  # every fixed English sentence; many are rare errors
 own = []; import os; CHAR = os.environ.get("DRONEDESK_CHAR", "uzi"); walk(lines_for(CHAR, "en"), own)
+from dronedesk.voicelines.v3 import fixed
+part_f = fixed("en")  # the fixed sentences of docs/V3_PLAN.md Part F ("always", the journal, watches): T(ru, en), not in CATALOG
 texts = []
-for s in dict.fromkeys(stock + own + catalog):  # in the order they are worth having first: a night may not be enough
+for s in dict.fromkeys(stock + own + part_f + catalog):  # in the order they are worth having first: a night may not be enough
     if "{label}" in s:
         texts += [s.replace("{label}", l) for l in ("YouTube", "Telegram", "browser")]
     elif "{where}" in s:

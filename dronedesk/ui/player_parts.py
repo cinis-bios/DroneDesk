@@ -36,6 +36,75 @@ def mix(a: QColor, b: QColor, k: float) -> QColor:
 LINEAR = QEasingCurve(QEasingCurve.Linear)
 
 
+# The player's greys take the hue of what colours it (the drone, or the cover that plays), so the glow, the rim, the
+# lines and the panel are one family. A gold light on a violet grey cancels to mud: complements mix to grey.
+_NEUTRALS = ("BG", "SURFACE", "RAISED", "DEEP", "EDGE", "EDGE_SOFT", "BUTTON", "BUTTON_EDGE", "TEXT", "DIM", "QUIET")
+GREYS: dict[str, str] = {name: getattr(design, name) for name in _NEUTRALS}
+# The show's own albums turn the player into night: the dark panel it wore before the grey redesign, so their light and
+# their falling specks glow the way they used to. Everything else keeps the grey windows of the rest of the program.
+NIGHT: dict[str, str] = {
+    "BG": "#14101f", "SURFACE": "#1c1729", "RAISED": "#2a2340", "DEEP": "#0d0a15", "EDGE": "#4c4465",
+    "EDGE_SOFT": "#342d49", "BUTTON": "#2a2439", "BUTTON_EDGE": "#62587d", "TEXT": "#f4f1fb", "DIM": "#aca4c3",
+    "QUIET": "#8c85a3",
+}
+
+
+def tint_greys(colour: QColor, night: bool = False) -> None:
+    """Move every grey of the player to the hue of `colour`, keeping its lightness (so every contrast stays).
+    `night`: start from the show's dark panel instead of the grey one."""
+    hue, pull = colour.hslHueF(), colour.hslSaturationF()
+    for name in _NEUTRALS:
+        base = QColor(NIGHT[name] if night else getattr(design, name))
+        if hue < 0:  # a colour without hue: the plain greys
+            GREYS[name] = base.name()
+            continue
+        saturation = min(0.2, base.hslSaturationF() + 0.06 * pull)
+        GREYS[name] = QColor.fromHslF(hue, saturation, base.lightnessF()).name()
+
+
+def grey(name: str) -> QColor:
+    return QColor(GREYS[name])
+
+
+def _luminance(c: QColor) -> float:
+    def channel(v: float) -> float:
+        return v / 12.92 if v <= 0.03928 else ((v + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * channel(c.redF()) + 0.7152 * channel(c.greenF()) + 0.0722 * channel(c.blueF())
+
+
+def contrast(a: QColor, b: QColor) -> float:
+    la, lb = _luminance(a), _luminance(b)
+    return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+
+
+def ground() -> QColor:
+    """The lightest the player's panel gets behind words: its raised grey with a cover's light on it. Words are measured
+    against this, so they read on every part of it."""
+    return mix(grey("RAISED"), QColor("#ffffff"), 0.25)
+
+
+def readable(colour: QColor, under: QColor | None = None, ratio: float = 4.5) -> QColor:
+    """`colour` moved just far enough towards black (on a light ground) or white (on a dark one) to reach `ratio`: the hue
+    stays, the words can always be read. The lyrics were mixed with white for the old dark player and vanished on the grey."""
+    under = under or ground()
+    towards = QColor("#000000") if _luminance(under) > 0.18 else QColor("#ffffff")
+    shade = QColor(colour)
+    for step in range(1, 21):
+        if contrast(shade, under) >= ratio:
+            break
+        shade = mix(QColor(colour), towards, step * 0.05)
+    return shade
+
+
+def shade(colour: QColor, saturation: float, lightness: float, turn: float = 0.0) -> QColor:
+    """The same hue (turned a little round the wheel, if asked) at a chosen strength and lightness."""
+    hue = colour.hslHueF()
+    if hue < 0:
+        return QColor.fromHslF(0, 0, lightness)
+    return QColor.fromHslF((hue + turn) % 1.0, min(saturation, max(colour.hslSaturationF(), 0.25)), lightness)
+
+
 class Glitch:
     """A short broken picture when a song of the show begins: strips jump aside and leave two coloured ghosts.
     It changes in steps, as a bad signal does, and is gone in under half a second. `widget` is redrawn while it lasts."""
@@ -43,7 +112,7 @@ class Glitch:
     SPAN, STEP = 440, 45
 
     def __init__(self, widget: QWidget) -> None:
-        self.colours = (QColor(design.TEXT), QColor(design.TEXT))
+        self.colours = (grey("TEXT"), grey("TEXT"))
         self.track = Track(widget, 1.0, lambda _: widget.update())
 
     def play(self, first: QColor, second: QColor) -> None:
@@ -75,7 +144,7 @@ class IconButton(QToolButton):
         self.before = ""
         self.ring = -1.0  # how much of the song has played, drawn round the button; -1 = no ring
         self.pulse = 0.0  # the beat of the music
-        self.accent = QColor(design.TEXT)
+        self.accent = grey("TEXT")
         self.setToolTip(tip)
         self.setAccessibleName(tip)
         self.setFocusPolicy(Qt.StrongFocus)
@@ -133,7 +202,7 @@ class IconButton(QToolButton):
             glow = QColor(self.accent)
             glow.setAlpha(min(150, round(45 + 30 * over + 70 * self.pulse)))
             p.setBrush(glow)
-            edge = QColor(design.TEXT) if self.hasFocus() else QColor(self.accent)
+            edge = grey("TEXT") if self.hasFocus() else QColor(self.accent)
             if self.ring >= 0 and not self.hasFocus():
                 edge.setAlpha(80)
             p.setPen(QPen(edge, 2))
@@ -144,12 +213,12 @@ class IconButton(QToolButton):
                 p.drawArc(r, 90 * 16, -round(360 * 16 * min(1.0, self.ring)))
         elif over > 0 or self.hasFocus():
             p.setBrush(QColor(255, 255, 255, round(24 * over)))
-            p.setPen(QPen(QColor(design.TEXT), 1) if self.hasFocus() else Qt.NoPen)
+            p.setPen(QPen(grey("TEXT"), 1) if self.hasFocus() else Qt.NoPen)
             p.drawRoundedRect(r, design.RADIUS_MD, design.RADIUS_MD)
         font = QFont(ICON_FONT)
         font.setPixelSize(int(self.height() * (0.42 if self.big else 0.5)))
         p.setFont(font)
-        color = QColor(self.accent) if self.active else QColor(design.TEXT)
+        color = QColor(self.accent) if self.active else grey("TEXT")
         if not self.isEnabled():
             color.setAlpha(90)
         p.setPen(color)
@@ -180,7 +249,7 @@ class Cover(QLabel):
         self._cache, self._old = QPixmap(), QPixmap()
         self.way = 0  # 1: the next song, -1: the one before, 0: no side
         self.pulse = 0.0
-        self.accent = QColor(design.TEXT)
+        self.accent = grey("TEXT")
         self.fade = Track(self, 1.0, lambda _: self.update())
         self.glitch = Glitch(self)
         self.shine = Track(self, 1.0, lambda _: self.update())
@@ -217,12 +286,15 @@ class Cover(QLabel):
                 self._cache = QPixmap.fromImage(scaled.copy(x, y, size.width(), size.height()))
             else:
                 self._cache = QPixmap(size)
-                self._cache.fill(QColor(self.accent).darker(400))
                 p = QPainter(self._cache)
+                card = QLinearGradient(0, 0, size.width(), size.height())  # a card of the same light as the panel
+                card.setColorAt(0.0, shade(self.accent, 0.55, 0.66, -0.03))
+                card.setColorAt(1.0, shade(self.accent, 0.45, 0.40))
+                p.fillRect(self._cache.rect(), card)
                 font = QFont(ICON_FONT)
                 font.setPixelSize(size.height() // 3)
                 p.setFont(font)
-                p.setPen(self.accent)
+                p.setPen(shade(self.accent, 0.3, 0.96))
                 p.drawText(self._cache.rect(), Qt.AlignCenter, NOTE)
                 p.end()
         return self._cache
@@ -383,7 +455,7 @@ class Glide(QSlider):
 
     def __init__(self, tell=None) -> None:
         super().__init__(Qt.Horizontal)
-        self.tell, self.accent = tell, QColor(design.TEXT)
+        self.tell, self.accent = tell, grey("TEXT")
         self.setMouseTracking(True)
         self.setCursor(Qt.PointingHandCursor)
         self.setFixedHeight(20)
@@ -476,7 +548,7 @@ class TabLine(QWidget):
     def __init__(self) -> None:
         super().__init__()
         self.setFixedHeight(3)
-        self.accent, self.button = QColor(design.TEXT), None
+        self.accent, self.button = grey("TEXT"), None
         self.left, self.right = (Track(self, 0.0, lambda _: self.update()) for _ in range(2))
 
     def go(self, button: QAbstractButton, animate: bool = True) -> None:
@@ -498,7 +570,7 @@ class TabLine(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        p.fillRect(QRectF(0, 2, self.width(), 1), QColor(design.EDGE))
+        p.fillRect(QRectF(0, 2, self.width(), 1), grey("EDGE"))
         p.setPen(Qt.NoPen)
         p.setBrush(self.accent)
         p.drawRoundedRect(QRectF(self.left.value, 0, max(0.0, self.right.value - self.left.value), 3), 1.5, 1.5)
@@ -519,7 +591,7 @@ class LyricsView(QWidget):
     def __init__(self, size: int = 19, corner: bool = True) -> None:
         """`size`: the height of the timed lines in pixels, everything else follows it. `corner`: with the button there."""
         super().__init__()
-        self.size_, self.accent = size, QColor(design.TEXT)
+        self.size_, self.accent = size, grey("TEXT")
         self.SIDE, self.SPACE = round(20 * size / 19), round(13 * size / 19)
         self.said = ("", "", "")  # what stands there instead of the words
         self.words: Lyrics | None = None
@@ -533,7 +605,7 @@ class LyricsView(QWidget):
         self.turn = Track(self, 1.0, lambda _: self.update())  # the brightness goes from the old line to the new one
         self.climb, self._from = Track(self, 1.0, lambda _: self.update()), 0.0  # the lines go up one after another
         self.levels: list[float] | None = None  # the sound itself, shown where a song has no words
-        self.second_accent = QColor(design.TEXT)
+        self.second_accent = grey("TEXT")
         box = QVBoxLayout(self)
         box.setContentsMargins(40, 16, 40, 16)
         box.setSpacing(10)
@@ -718,8 +790,9 @@ class LyricsView(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         p.setFont(self._face())
         timed, k = self.words.timed, self.turn.value
-        text_ink, quiet = QColor(design.TEXT), QColor(design.DIM)
-        bright, past = mix(self.accent, QColor("#ffffff"), 0.55), mix(QColor(design.BG), quiet, 0.55)
+        text_ink, quiet = grey("TEXT"), readable(grey("DIM"), ratio=4.5)
+        # the line sung now in her colour, the ones gone by fainter but still readable (3:1), never pale on the grey
+        bright, past = readable(self.accent, ratio=4.5), readable(mix(grey("BG"), quiet, 0.55), ratio=3.0)
         larger = (self.SCALE - 1) if duration(260, True) else 0.0
         reach = 34 * self.size_ / 19  # the text comes out of nothing and goes into nothing at the edges
         part = self.size_ / 19
@@ -792,7 +865,7 @@ class SungLine(QWidget):
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip(T("Открыть текст", "Open the lyrics"))
         self.setAccessibleName(T("Строка песни", "The line that is sung"))
-        self.accent, self.text, self.before, self.over = QColor(design.TEXT), "", "", False
+        self.accent, self.text, self.before, self.over = grey("TEXT"), "", "", False
         self.turn = Track(self, 1.0, lambda _: self.update())
 
     def say(self, text: str) -> None:
@@ -820,7 +893,9 @@ class SungLine(QWidget):
     def paintEvent(self, _event) -> None:  # noqa: N802
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        bright = mix(self.accent, QColor("#ffffff"), 0.75 if self.over else 0.55)
+        bright = grey("TEXT") if self.over else readable(self.accent, ratio=4.5)
+        halo = ground()
+        halo.setAlpha(150)
         k, moves = self.turn.value, bool(duration(240, True))
         for text, seen, way in ((self.before, 1 - k, -k), (self.text, k, 1 - k)):
             if seen <= 0:
@@ -836,11 +911,15 @@ class SungLine(QWidget):
                     if QFontMetrics(font).horizontalAdvance(text) <= self.width():
                         break
                 p.setFont(font)
+                shown = QFontMetrics(font).elidedText(text, Qt.ElideRight, self.width())
+                p.setPen(halo)  # a soft light rim: the words stay clear over any cover's light or gradient
+                for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+                    p.drawText(QRectF(self.rect()).translated(dx, dy), Qt.AlignCenter, shown)
                 p.setPen(bright)
-                p.drawText(QRectF(self.rect()), Qt.AlignCenter, QFontMetrics(font).elidedText(text, Qt.ElideRight, self.width()))
+                p.drawText(QRectF(self.rect()), Qt.AlignCenter, shown)
             else:  # nobody sings
                 p.setPen(Qt.NoPen)
-                p.setBrush(mix(QColor(design.BG), bright, 0.5))
+                p.setBrush(mix(grey("BG"), bright, 0.5))
                 for n in (-1, 0, 1):
                     p.drawEllipse(QPointF(self.width() / 2 + n * 13, self.height() / 2), 2.6, 2.6)
             p.restore()
@@ -956,7 +1035,7 @@ class Karaoke(QWidget):
         super().__init__(None, Qt.Window | Qt.FramelessWindowHint)
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setWindowTitle(T("DroneDesk — текст песни", "DroneDesk — lyrics"))
-        self.accent, self.second = QColor(design.TEXT), QColor(design.TEXT)
+        self.accent, self.second = grey("TEXT"), grey("TEXT")
         self.light = 0.0  # how much of the song's light there is
         self.snowing = self.playing = self._left = False
         self.image: QImage | None = None
@@ -1161,7 +1240,7 @@ class Karaoke(QWidget):
             ratio = self.devicePixelRatioF()
             self._back = QPixmap(self.size() * ratio)
             self._back.setDevicePixelRatio(ratio)
-            self._back.fill(QColor(design.BG))
+            self._back.fill(grey("BG"))
             p = QPainter(self._back)
             p.setRenderHint(QPainter.SmoothPixmapTransform)
             if self.image is not None and not self.snowing:
@@ -1197,7 +1276,7 @@ class Morph(QWidget):
         super().__init__(player, Qt.Tool | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
-        self.player, self.accent = player, QColor(design.TEXT)
+        self.player, self.accent = player, grey("TEXT")
         self.old = self.new = (QPixmap(), QRectF(), 18.0)
         self.track = Track(self, 1.0, self._step)
 
@@ -1238,7 +1317,7 @@ class Morph(QWidget):
         shape, inside = QPainterPath(), QPainterPath()
         shape.addRoundedRect(box, corner, corner)
         inside.addRoundedRect(box.adjusted(1.5, 1.5, -1.5, -1.5), corner, corner)
-        p.fillPath(shape, QColor(design.BG))
+        p.fillPath(shape, grey("BG"))
         p.save()
         p.setClipPath(inside)
         for picture, part in ((before, 1.0 if after.isNull() else 1 - k * 1.7), (after, 1.0 if before.isNull() else (k - 0.15) / 0.6)):

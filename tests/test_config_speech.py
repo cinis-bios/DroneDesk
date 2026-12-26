@@ -51,12 +51,25 @@ def test_allow_fallback_does_not_enable_any_fallback(tmp_path):
 def test_no_cloud_speech_libraries_are_installed_or_imported():
     import importlib.util
 
-    for module in ("edge_tts", "elevenlabs", "speech_recognition", "anthropic", "openai", "google.cloud"):
+    # anthropic is allowed since 2026-12-21: the user chose an opt-in Cloud mode for the agent (agent/cloud.py). It must
+    # never load unless that mode is used: test_cloud_library_loads_only_when_chosen.
+    for module in ("edge_tts", "elevenlabs", "speech_recognition", "openai", "google.cloud"):
         try:
             found = importlib.util.find_spec(module) is not None
         except ModuleNotFoundError:
             found = False
         assert not found, f"cloud library {module} must not be part of the runtime"
+
+
+def test_cloud_library_loads_only_when_chosen():
+    import subprocess
+    import sys
+
+    probe = ("import sys; import dronedesk.app, dronedesk.assistant, dronedesk.agent.brain, dronedesk.agent.cloud; "
+             "from dronedesk.agent.brain import make_brain; from dronedesk.config import Settings; s = Settings(); "
+             "make_brain(s.ai, s.agent); print('anthropic' in sys.modules)")
+    out = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, timeout=120)
+    assert out.stdout.strip() == "False", out.stderr[-500:]
 
 
 def test_clean_for_speech_drops_markup_and_links():

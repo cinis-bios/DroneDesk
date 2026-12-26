@@ -2,11 +2,13 @@
 
 **A local-first AI desktop companion for Windows.** A small animated character lives on your desktop, wakes up when you call it by
 name, understands spoken commands, answers in its own voice, and talks through a language model that runs on your own computer.
-Speech recognition, speech synthesis and the language model all run locally: there is no cloud service and no API key.
+Speech recognition, speech synthesis and the language model all run locally. No cloud service or API key is needed; the two features
+that can use the internet for more (a cloud model for the agent, answers from your phone) are off until you switch them on.
 
 > **DroneDesk is an unofficial fan project inspired by the animated series *Murder Drones*. It is not affiliated with, authorized
-> by, or endorsed by GLITCH Productions.** The characters belong to their owners. The character artwork and the fan-made voice
-> models are **not** part of this repository (see [What is not included](#what-is-not-included)).
+> by, or endorsed by GLITCH Productions.** The characters belong to their owners. The character artwork by
+> **MegBanned** comes with the [release download](https://github.com/cinis-bios/DroneDesk/releases/latest), with the artist's permission. The drones' own voices are
+> **not** included (see [What is not included](#what-is-not-included)).
 
 **English is the default.** A fresh install starts in English: the interface, the voice commands, the drones' lines and their
 English voices are all ready to use. **Russian is fully supported too**, with its own commands, lines and voices; switch with
@@ -16,7 +18,7 @@ Russian: [docs/README.ru.md](docs/README.ru.md).
 ## Contents
 
 [Features](#features) ·
-[What's new in V2](#whats-new-in-v2) ·
+[What's new in V3](#whats-new-in-v3) ·
 [Supported systems](#supported-systems) ·
 [Requirements](#requirements) ·
 [Installation](#installation) ·
@@ -52,43 +54,44 @@ Russian: [docs/README.ru.md](docs/README.ru.md).
 - **Privacy:** audio is never saved, and what is said is not written to the log (only in the hearing-check mode, which is off by
   default).
 
-## What's new in V2
+## What's new in V3
 
-DroneDesk V2 has a new interface, built from scratch around one dark look that takes the colour of the active drone. It is one
-window with a side bar instead of a pile of separate dialogs. The screenshots are of the English interface, taken from the
-program itself with the character pictures by [MegBanned](https://instagram.com/megbanned) loaded (credit shown in the program).
-The pictures themselves are not in this repository: see [What is not included](#what-is-not-included).
+> **V3 is a beta.** It passes its automated tests, but several of the newest features (dictation, answers from the phone, watches,
+> working on the screen) have had little or no live use yet. Please report what breaks.
 
-**Tray popup.** One click on the tray icon: listen, type a command, quiet mode, hide the player, wake up, switch the drone.
+The whole program takes the colour of the active drone: the windows, the tray popup and the player. Character art by
+[MegBanned](https://instagram.com/megbanned).
 
-![Tray popup](docs/images/v2-tray.png)
+![Home, the tray popup and the player with Uzi and with V](docs/images/v3-overview.png)
 
-**Home: choose your drone.** Five drones, a preview of the voice, "Use" to switch.
+**A first start that asks first.** A few questions and a look at your PC, then only the models you need are downloaded. Three levels:
+*Light*, *Medium* and *High*.
 
-![Home](docs/images/v2-home.png)
+![Welcome setup: your package](docs/images/v3-welcome.png)
 
-**Voice setup.** Microphone and sensitivity with a live level, the wake word, the keyboard shortcut, "Tune to my voice".
+**An agent for tasks of several steps.** "Turn it down and remind me in an hour to call Dad." It runs on the local model. Every
+action follows the rule you set: *Allow*, *Ask* or *Never*. What can't be undone always asks, and the Activity page shows what was done.
 
-![Voice setup](docs/images/v2-voice-setup.png)
+![Permissions](docs/images/v3-permissions.png)
 
-**Commands.** Everything she can do, in groups, with search (`Ctrl+K`); every phrase can be copied or run from the page.
+![Local conversation and the agent](docs/images/v3-conversation.png)
 
-![Commands](docs/images/v2-commands.png)
+**More that is new:**
 
-**Connections.** What is connected (reminders, files, documents, memory, internet, the local model) and the Google account.
+- **Dictation anywhere:** hold `Ctrl+Alt+D` and speak; the words are typed where the cursor is.
+- **Type to her:** `Ctrl+Alt+C` opens a small field beside her, and she answers in her bubble.
+- **She sees and works on the screen:** "what's on the screen", "show me the Save button", "click Save". Your own mouse or keys pause
+  her, and Esc twice stops her.
+- **Watches and repeats:** "tell me when the download is done", "every 10 minutes take a screenshot".
+- **Focus mode,** summaries and translation of copied text, a morning brief, and dates she remembers from a conversation.
+- **Music:** "play something calm" from your own folders, "what was that song?", a player with lyrics and its own settings page.
+- **Answers from your phone** (off by default): her questions go to your own Telegram bot when nobody answers at the PC.
+- **She repairs herself:** a voice or hearing error restarts that part, and the readiness check has buttons that fix what they find.
+- **Less memory:** the recogniser takes about 1 GB less, and voice engines unload when they are not used.
 
-![Connections](docs/images/v2-connections.png)
+![Commands](docs/images/v3-commands.png)
 
-**Local conversation** and **General** settings: plain explanations under every option, a search box ("Find a setting..."),
-"Restore defaults" on every page. The other pages are Voice, Manner, Player, Schedule and Battery.
-
-![Local conversation](docs/images/v2-conversation.png)
-
-![General](docs/images/v2-general.png)
-
-Also new: a short intro, English as the default language next to Russian, hidden events, heads, arms, tails and ears that move, dancing to the beat,
-a personality setting, a media player with playlists and lyrics, and a hardware check at setup that uses an NVIDIA card for the
-voices and a bigger local model when there is one (not yet tried on a real card).
+V2 is still available: [release v2.0.1](https://github.com/cinis-bios/DroneDesk/releases/tag/v2.0.1).
 
 ## Supported systems
 
@@ -106,9 +109,14 @@ untested.
 | Disk | about 1 GB (GigaAM + Piper) to 6 GB (Qwen3-ASR + Piper); about 4 GB more for XTTS-v2 |
 | Processor | any modern x64 processor; a graphics card is not needed. Qwen3-ASR takes about 2 s per phrase on a laptop processor |
 | Optional | [Ollama](https://ollama.com/download) with `granite4.1:3b` (about 2.5 GB) for conversation |
-| NVIDIA card (optional, **not yet tested on a real card**) | from 4 GB of video memory the drones' voices run on it; from 8 GB conversation also uses `granite4.1:8b` (about 5.4 GB). `setup.bat` looks and asks before downloading; without a card nothing changes. Speech recognition stays on the processor |
+| NVIDIA card (optional, **not yet tested on a real card**) | from 4 GB of video memory the drones' voices run on it; from 8 GB conversation also uses `granite4.1:8b` (about 5.4 GB). The setup looks and asks before downloading; without a card nothing changes. Speech recognition stays on the processor |
 
 ## Installation
+
+**The easy way:** download `DroneDesk-...-full.zip` from the [latest release](https://github.com/cinis-bios/DroneDesk/releases/latest), unpack
+it and run `setup.bat`. It includes the characters.
+
+**From the source:**
 
 ```bat
 git clone https://github.com/cinis-bios/DroneDesk.git
@@ -116,37 +124,42 @@ cd DroneDesk
 setup.bat
 ```
 
-`setup.bat` does the following and prints what it is about to download and from where:
+`setup.bat` does the following:
 
 1. creates the Python environment `.venv` and installs `requirements.txt`;
-2. asks which speech recognizer to install: **Qwen3-ASR** (more accurate, 3.9 GB) or **GigaAM** (faster, 0.6 GB), or both
-   (`scripts/setup_models.py --stt qwen|gigaam|both` does the same without questions);
-3. downloads the Piper voice (63 MB);
-4. prints a readiness report;
-5. creates a **DroneDesk** shortcut on the desktop and in the Start menu.
+2. installs the character artwork, if the `artwork` folder is there (it is in the full download);
+3. looks for an NVIDIA card;
+4. creates a **DroneDesk** shortcut on the desktop and in the Start menu;
+5. opens DroneDesk. The welcome window asks a few questions and downloads the speech recognizer (**GigaAM**, 0.6 GB, or the more
+   accurate **Qwen3-ASR**, 3.9 GB), a base voice (63 MB) and, if you want conversation, a model through Ollama. It shows every
+   size before you press Install.
+
+To change your answers later: tray menu, *More → Advanced → Set up again…*. Without the window:
+`.venv\Scripts\python.exe scripts\setup_models.py --stt qwen|gigaam|both`.
 
 Optional parts:
 
-- **Conversation:** install Ollama and run `ollama pull granite4.1:3b`. Without it every command still works.
+- **Conversation:** install [Ollama](https://ollama.com/download); the welcome setup then downloads `granite4.1:3b`. Without it every command still
+  works.
+- **Cloud model for the agent** (off by default): `.venv\Scripts\python.exe -m pip install anthropic`, then your own API key in
+  *Local conversation*. The task and the results of its steps are then sent to Anthropic.
 - **Per-character voices (XTTS-v2):** `setup_voices.bat` creates a second environment and downloads the model (about 4 GB). The
   model is licensed **for non-commercial use only** (Coqui Public Model License); the script shows this and asks for agreement.
   It needs a voice sample per character, which this repository does not contain (see below).
-- **Character artwork:** see [What is not included](#what-is-not-included).
+- **Character artwork without the full download:** `DroneDesk-artwork.zip` in the same release, with instructions inside.
 
 Check the installation at any time with `.venv\Scripts\python.exe -m dronedesk --check` or in the tray menu, *Ещё → Дополнительно →
 Проверка готовности*.
 
 ### What is not included
 
-Some parts cannot legally be published here, so they are installed separately:
-
-- **Character artwork.** The mini PNGTuber pictures were drawn by **MegBanned** ([@megbanned](https://instagram.com/megbanned)),
-  who allowed their use in the application with credit; redistribution is not covered, so they are not in this repository. Without
-  them a built-in placeholder portrait is drawn. If you have the artist's pack, import it with
-  `.venv\Scripts\python.exe scripts\import_mini_pack.py <path>`.
-- **Per-character voice models.** They are fan-made RVC models without stated authors or terms, so they are not published, and the
-  voice samples derived from them are not either. Without them DroneDesk speaks with the plain Piper voice.
-- **Speech models** are downloaded by the setup scripts from Hugging Face.
+- **The drones' own voices.** The voice models and the lines recorded with them imitate the characters' voice performers, and their
+  authors and terms are not known, so they are not published. Without them DroneDesk speaks with the plain Piper voice. If you
+  have voice models you may use, the welcome setup can import them.
+- **Speech and language models** are not in the download itself: the welcome setup gets them from Hugging Face and Ollama.
+- **Character artwork** is in the release download, not among the source files. It was drawn by **MegBanned**
+  ([@megbanned](https://instagram.com/megbanned)) and is shared with the artist's permission; keep the credit. The DroneDesk
+  license does not cover it. Without it a built-in placeholder portrait is drawn.
 
 Details and licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
@@ -224,18 +237,19 @@ microphone → noise gate → phrase cutter ─→ Qwen3-ASR (or GigaAM) ─→ 
                    voice: Piper, or XTTS-v2 / RVC per character → speakers
 ```
 
-- **Everything runs on your computer.** The speech models, the voice, and Ollama on `127.0.0.1`. No audio leaves the machine and
-  none is saved.
+- **Everything runs on your computer** unless you switch on the agent's cloud model or the answers from your phone. The speech models,
+  the voice, and Ollama on `127.0.0.1`. No audio leaves the machine and none is saved.
 - **The command engine decides first.** `dronedesk/commands/` turns Russian phrases into tool calls with rules; the language model is
   asked only about what the rules do not understand.
-- **The model never executes anything.** It can only name a tool from a short list, the assistant validates the parameters like
+- **The model never executes anything.** It can only propose an action from a list, one step at a time for the agent; the assistant validates the parameters like
   any other call, and the model may not open the browser unless the user asked for it. Dangerous tools are not on its list.
 - **Memory is plain files** in `%APPDATA%\NORI2`: `settings.json`, `knowledge.json` (facts, tasks, notes), `chat.json` (last
   exchanges), `timers.json`, `schedule.json`. You can read, edit or delete them.
 - **Where the internet is used:** downloading models at setup; opening websites and Google pages in your browser; looking up the
   first YouTube result for "play …"; looking up song lyrics at lrclib.net (title and artist only) while the player is on
-  screen: for your files, Yandex Music and Spotify, for browser videos only when you press "Find online", and once for the six
-  soundtrack songs that have words (Settings → Player → "Find lyrics online" switches it off); and reading a calendar address only if you enter one in the settings.
+  screen: for your files, Yandex Music and Spotify, for browser videos only when you press "Find online"
+  (Settings → Player → "Find lyrics online" switches it off); the agent's cloud model (Anthropic) and the answers from your phone
+  (Telegram), both only after you switch them on; and reading a calendar address only if you enter one in the settings.
 
 ## Project structure
 
@@ -243,10 +257,12 @@ microphone → noise gate → phrase cutter ─→ Qwen3-ASR (or GigaAM) ─→ 
 DroneDesk/
 ├── README.md, LICENSE, THIRD_PARTY_NOTICES.md, CONTRIBUTING.md, SECURITY.md
 ├── setup.bat, setup_voices.bat, run.bat, start_dronedesk.pyw   installation and launch
-├── requirements.txt, requirements-xtts.txt, requirements-dev.txt
+├── requirements.txt, requirements-rvc.txt, requirements-xtts.txt, requirements-dev.txt
 ├── dronedesk/                      the Python package
 │   ├── app.py                 Qt application, tray, windows
 │   ├── assistant.py           the state machine: waiting, listening, working, speaking, sleeping
+│   ├── agent/                 tasks of several steps, activity log, local or cloud model
+│   ├── setup/                 the welcome setup: what this PC needs, downloads
 │   ├── commands/              Russian phrase → tool call (rules, no model)
 │   ├── tools/                 what actually touches Windows (with risk levels)
 │   ├── speech/                recognition (Qwen3-ASR, GigaAM), synthesis (Piper, RVC, XTTS-v2)
@@ -255,12 +271,13 @@ DroneDesk/
 │   ├── ui/                    the character window, bubble, settings and other dialogs
 │   └── characters.py, eggs.py, timers.py, schedule.py, knowledge.py, power.py, selfcheck.py, …
 ├── scripts/                   setup, import, measurement and voice-preparation scripts
-├── tests/                     about 1400 tests (no microphone, models or internet needed)
+├── tests/                     about 3400 tests (no microphone, models or internet needed)
 └── docs/                      Russian README, notes on recognition, roadmap
 ```
 
 ## Known limitations
 
+- **V3 is a beta:** the newest features are covered by tests but have had little live use.
 - **Windows only**, and tested on a single machine.
 - **Two languages only,** English and Russian. English is the default; the voices for each were prepared separately, and the Russian
   set is the older one.
@@ -274,7 +291,7 @@ DroneDesk/
 - The local language model is small (a 3-billion-parameter model on a processor) and sometimes gives weak answers.
 - A clean-machine installation from scratch and the quality of the voices on a user's own hardware have not been verified by the
   author at the time of writing.
-- Not included: the artwork and the per-character voice models (see above).
+- Not included: the drones' own voices (see above).
 
 ## Contributing
 
@@ -297,8 +314,8 @@ it is the authority, this paragraph is only a summary.
 
 ## Third-party credits
 
-- Character artwork: **MegBanned** ([@megbanned](https://instagram.com/megbanned)), used with the artist's permission and credit;
-  not distributed here.
+- Character artwork: **MegBanned** ([@megbanned](https://instagram.com/megbanned)), shared in the release
+  download with the artist's permission.
 - *Murder Drones* (c) GLITCH Productions. The characters and the series belong to their owners.
 - Speech models: Qwen3-ASR (Alibaba Qwen team, ONNX export by andrewleech), GigaAM (SberDevices, ONNX export by istupakov), Piper
   voices (Rhasspy), XTTS-v2 (Coqui, non-commercial license).

@@ -243,10 +243,10 @@ def test_swapping_through_all_the_drones_keeps_the_desk_in_place(tmp_path):
     from PySide6.QtWidgets import QApplication
 
     from dronedesk.app import DroneDeskApp as App
-    from dronedesk.config import data_dir
+    from tests.conftest import REAL_DATA  # read only: the drones imported on this machine
     from dronedesk.ui.avatar import Avatar
 
-    folders = [data_dir() / "avatar" / c.avatar for c in ROSTER if c.avatar]
+    folders = [REAL_DATA / "avatar" / c.avatar for c in ROSTER if c.avatar]
     if not all((f / "avatar.json").is_file() for f in folders):
         pytest.skip("the characters are not imported on this machine")
     QApplication.instance() or QApplication([])

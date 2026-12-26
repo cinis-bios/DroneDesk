@@ -36,14 +36,14 @@ def test_a_missing_recogniser_is_an_error_with_the_way_out(tmp_path):
     settings = Settings()
     settings.stt.backend, settings.stt.qwen_model_path = "qwen", str(tmp_path / "nothing")
     check = by_name(checks_for(settings))["Распознавание речи"]
-    assert check.status == FAIL and "setup.bat" in check.fix
+    assert check.status == FAIL and "Настроить заново" in check.fix
 
 
 def test_a_missing_voice_is_an_error_and_says_what_it_does_to_her(tmp_path):
     settings = Settings()
     settings.voice.model_path = str(tmp_path / "no.onnx")
     check = by_name(checks_for(settings))["Голос"]
-    assert check.status == FAIL and "setup.bat" in check.fix
+    assert check.status == FAIL and "Настроить заново" in check.fix
 
 
 def test_a_broken_drone_voice_points_at_the_switch_that_gives_the_plain_voice_back(tmp_path):

@@ -29,7 +29,7 @@ from PySide6.QtWidgets import (QApplication, QButtonGroup, QDialog, QFrame, QHBo
 
 from . import design, placement
 from .dialogs import EmptyHint, menu_style
-from .player_parts import ICON_FONT, Cover, Glide, IconButton, Karaoke, LyricsView, Morph, Snow, SungLine, TabLine, Words, clock as _fmt
+from .player_parts import GREYS, ICON_FONT, Cover, grey, shade, tint_greys, Glide, IconButton, Karaoke, LyricsView, Morph, Snow, SungLine, TabLine, Words, clock as _fmt
 from .utility_motion import SETTLE, PageSwap, Track, duration, reveal
 from ..config import PLAYER_SIZES, MediaConfig, data_dir, percent
 from ..i18n import T, localize
@@ -132,7 +132,7 @@ class Lines(QStyledItemDelegate):
 
     def __init__(self, parent, numbered: bool) -> None:
         super().__init__(parent)
-        self.numbered, self.accent = numbered, QColor(design.TEXT)
+        self.numbered, self.accent = numbered, grey("TEXT")
         self.bars: list[float] | None = None  # the music of the song that plays, as four bars; None = it stands still
         self.gone = 0.0  # how many lines away from its place the mark of the song that plays still is
         self.travel = Track(parent, 0.0, self._travelled)
@@ -164,7 +164,7 @@ class Lines(QStyledItemDelegate):
             p.setPen(QPen(edge, 1) if now or option.state & QStyle.State_HasFocus else Qt.NoPen)
             p.drawRoundedRect(box.translated(0, self.gone * self.HEIGHT) if now else box, 7, 7)
         elif index.row() + 1 < index.model().rowCount():
-            p.setPen(QPen(QColor(design.EDGE_SOFT), 1))
+            p.setPen(QPen(grey("EDGE_SOFT"), 1))
             p.drawLine(r.bottomLeft(), r.bottomRight())
         k = self.scale
         mark = QRectF(box.left(), box.top(), 44 * k, box.height())
@@ -182,12 +182,12 @@ class Lines(QStyledItemDelegate):
             p.drawText(mark, Qt.AlignCenter, G["playing"] if self.numbered else G["check"])
         elif self.numbered:
             p.setFont(option.font)
-            p.setPen(QColor(design.DIM))
+            p.setPen(grey("DIM"))
             p.drawText(mark, Qt.AlignCenter, str(index.row() + 1))
         length = index.data(LENGTH) or ""
         font = QFont(option.font)
         p.setFont(font)
-        p.setPen(QColor(design.TEXT))
+        p.setPen(grey("TEXT"))
         p.drawText(box.adjusted(0, 0, -12 * k, 0), Qt.AlignRight | Qt.AlignVCenter, length)
         words = box.adjusted(48 * k, 5 * k, -18 * k - (p.fontMetrics().horizontalAdvance(length) if length else 0), -5 * k)
         under = index.data(SUB) or ""
@@ -198,7 +198,7 @@ class Lines(QStyledItemDelegate):
         p.drawText(words, Qt.AlignLeft | (Qt.AlignTop if under else Qt.AlignVCenter),
                    p.fontMetrics().elidedText(index.data(Qt.DisplayRole), Qt.ElideRight, int(words.width())))
         p.setFont(small)
-        p.setPen(QColor(design.DIM))
+        p.setPen(grey("DIM"))
         p.drawText(words, Qt.AlignLeft | Qt.AlignBottom, p.fontMetrics().elidedText(under, Qt.ElideRight, int(words.width())))
         p.restore()
 
@@ -267,12 +267,14 @@ class MediaPlayer(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.setWindowTitle(T("DroneDesk — плеер", "DroneDesk — player"))
-        self._accent = QColor(accent_for("uzi"))
+        from .dialogs import ink_of
+        self._accent = QColor(ink_of(accent_for("uzi")))
         self._accent_anim = Track(self, self._accent, self._set_accent)
         self._character = "uzi"
         self._look = ""  # what the player wears: an album of the show, "cover" = the colours of the song's cover, "" = the drone's own
         self._tones = (QColor(self._accent), QColor(self._accent))  # the light of the last look
         self._snow, self._spots, self._moment, self._frame = Snow(), [], 0.0, 0
+        self._glow = Snow()  # the drone's own light while no cover gives one
         self._before = QPixmap()  # the ground of the look before, while it gives way
         self._change = Track(self, 1.0, lambda _: self.update())
         self._cover_of: tuple = (None, None)  # (the cover, its colours)
@@ -289,6 +291,7 @@ class MediaPlayer(QWidget):
         self._own_image: QImage | None = None  # the cover of the player's own song, also while another program is shown
         self._told: library.Track | None = None  # the song `song_started` was last sent for
         self._from_mini = False
+        self._portrait: tuple | None = None  # (picture, size, form, scale): how it looked open, just before it collapsed
 
         # -------------------------------------------------------------- state
         self.albums: list[library.Album] = []
@@ -316,6 +319,8 @@ class MediaPlayer(QWidget):
         self._external_thumb_key = ""
         self._shuffle_busy = False
         self.beat = BeatDetector()
+        self.history = None  # media.history.PlayHistory, set by the application ("what was that song?")
+        self.moods = None  # media.moods.MoodIndex, set by the application ("включи что-нибудь спокойное")
         self._way = 0  # to which side the song changes: 1 the next, -1 the one before
         self._levels, self._sound, self._tops = [0.0] * 24, [0.0] * 24, [1e-6] * 24  # the same in 24 parts, for the big bars
         self._bands, self._peaks = [0.0] * 4, [1e-6] * 4  # how loud four parts of the sound are, and were at most lately
@@ -531,7 +536,8 @@ class MediaPlayer(QWidget):
             signal.connect(lambda item: item.data(Qt.UserRole)())
         for signal in (self.source_list.itemActivated, self.source_list.itemClicked):
             signal.connect(lambda item: self.set_source(item.data(Qt.UserRole)))
-        self._empty_queue = EmptyHint(self.playlist, T("Выберите альбом или плейлист.", "Choose an album or playlist."))
+        self._empty_queue = EmptyHint(self.playlist, T("Очередь пуста.", "The queue is empty."),
+                                      (T("Открыть библиотеку", "Open library"), lambda: self.open_tab(1)))
         self._empty_library = EmptyHint(self.library_list, T("Музыки пока нет.", "No music yet."))
         el.addLayout(tabs)
         el.addWidget(self.tab_line)
@@ -676,6 +682,10 @@ class MediaPlayer(QWidget):
             view.addItem(item)
 
         on = self.album.folder if self.album is not None else ""
+        played = self.history.recent() if self.history is not None else []
+        if played:
+            add(T("Недавно играло", "Recently played"), T("Последние песни, новые сверху", "The last songs, newest first"),
+                len(played), False, lambda: QTimer.singleShot(0, self, self._show_recent))
         for album in library.own(self.albums):
             add(album.name, album.artist or T("Альбом", "Album"),
                 len(album.tracks), album.folder == on, lambda a=album: self._from_library(lambda: self.play_album(a)))
@@ -683,6 +693,52 @@ class MediaPlayer(QWidget):
             add(saved.name, T("Плейлист", "Playlist"), len(saved.paths), on == f"playlist:{saved.id}",
                 lambda i=saved.id: self._from_library(lambda: self._play_saved(i)))
         self._empty_library.refresh()
+
+    def _show_recent(self) -> None:
+        """The library list shows what played lately (docs/IDEAS_PLAN.md item 13); the first row leads back. A song of
+        the user's own files plays again on a click."""
+        view = self.library_list
+        view.clear()
+        back = QListWidgetItem(T("← Медиатека", "← Library"))
+        back.setData(Qt.UserRole, lambda: QTimer.singleShot(0, self, self._fill_library))
+        back.setData(SUB, "")
+        back.setData(LENGTH, "")
+        back.setData(NOW, False)
+        view.addItem(back)
+        for played in (self.history.recent() if self.history is not None else []):
+            item = QListWidgetItem(played.title)
+            when = time.strftime("%H:%M", time.localtime(played.at))
+            item.setData(SUB, " · ".join(x for x in (played.artist, when) if x))
+            item.setData(LENGTH, "")
+            item.setData(NOW, False)
+            item.setToolTip(played.label())
+            path = played.path if played.where == "local" and played.path and os.path.isfile(played.path) else ""
+            item.setData(Qt.UserRole, (lambda p=path, t=played: self._from_library(lambda: self._play_one(p, t))) if path
+                         else (lambda: None))
+            view.addItem(item)
+
+    def play_mood(self, mood: str) -> int:
+        """A list of the calmest or most energetic third of the user's own songs (never the soundtrack that comes with
+        the program); the number of songs, 0 when there is not enough measured yet."""
+        if self.moods is None:
+            return 0
+        tracks = [t for album in library.own(self.albums) for t in album.tracks]
+        picked = self.moods.pick(mood, tracks)
+        if not picked:
+            return 0
+        name = T("Спокойное", "Calm") if mood == "calm" else T("Энергичное", "Energetic")
+        self.play_album(library.Album(name, f"mood:{mood}", "", picked))
+        self.show_player()
+        return len(picked)
+
+    def measure_moods(self) -> None:
+        """Start measuring the user's own songs for the mood lists (in the background, at Idle priority)."""
+        if self.moods is not None:
+            self.moods.start([t.path for album in library.own(self.albums) for t in album.tracks if not t.builtin])
+
+    def _play_one(self, path: str, played) -> None:
+        track = library.Track(path, played.title, artist=played.artist)
+        self.play_album(library.Album(played.title, os.path.dirname(path), played.artist, [track]))
 
     def _from_library(self, play) -> None:
         play()
@@ -742,26 +798,26 @@ class MediaPlayer(QWidget):
         a, light = self._accent.name(), self._accent.lighter(135).name()
         r, g, b = self._accent.red(), self._accent.green(), self._accent.blue()
         self._sheet = f"""
-            QLabel {{ color: {design.TEXT}; font-family: 'Segoe UI Variable Text', 'Segoe UI'; font-size: 13px; }}
+            QLabel {{ color: {GREYS['TEXT']}; font-family: 'Segoe UI Variable Text', 'Segoe UI'; font-size: 13px; }}
             QLabel#title {{ font-size: 20px; font-weight: 600; }}
             QLabel#pillTitle {{ font-size: 16px; font-weight: 600; }}
-            QLabel#sub {{ color: {design.DIM}; font-size: 14px; }}
-            QLabel#time {{ color: {design.DIM}; font-size: 13px; }}
+            QLabel#sub {{ color: {GREYS['DIM']}; font-size: 14px; }}
+            QLabel#time {{ color: {GREYS['DIM']}; font-size: 13px; }}
             QLabel#badge {{ color: {light}; background: rgba({r},{g},{b},72); border-radius: 12px; padding: 4px 11px; font-size: 12px; }}
-            QFrame#line {{ background: {design.EDGE}; border: none; }}
-            QPushButton {{ background: transparent; border: none; color: {design.DIM}; font-family: 'Segoe UI Variable Text', 'Segoe UI'; font-size: 14px; }}
+            QFrame#line {{ background: {GREYS['EDGE']}; border: none; }}
+            QPushButton {{ background: transparent; border: none; color: {GREYS['DIM']}; font-family: 'Segoe UI Variable Text', 'Segoe UI'; font-size: 14px; }}
             QLabel#lyricsTitle {{ font-size: 17px; font-weight: 600; }}
             QPushButton[tab="true"] {{ padding: 10px 10px 8px 10px; border-radius: 6px; }}
-            QPushButton[tab="true"]:hover, QPushButton[tab="true"]:focus {{ color: {design.TEXT}; }}
-            QPushButton[tab="true"]:focus {{ background: {design.SURFACE}; }}
-            QPushButton[tab="true"]:checked {{ color: {design.TEXT}; font-weight: 600; }}
-            QPushButton[fill="true"] {{ background: rgba({r},{g},{b},72); border: 1px solid {a}; border-radius: 8px; color: {design.TEXT}; padding: 7px 16px; }}
+            QPushButton[tab="true"]:hover, QPushButton[tab="true"]:focus {{ color: {GREYS['TEXT']}; }}
+            QPushButton[tab="true"]:focus {{ background: {GREYS['SURFACE']}; }}
+            QPushButton[tab="true"]:checked {{ color: {GREYS['TEXT']}; font-weight: 600; }}
+            QPushButton[fill="true"] {{ background: rgba({r},{g},{b},72); border: 1px solid {a}; border-radius: 8px; color: {GREYS['TEXT']}; padding: 7px 16px; }}
             QPushButton[fill="true"]:hover, QPushButton[fill="true"]:focus {{ background: rgba({r},{g},{b},120); }}
             QPushButton[link="true"] {{ color: {light}; text-decoration: underline; padding: 3px; }}
-            QPushButton[link="true"]:hover, QPushButton[link="true"]:focus {{ color: {design.TEXT}; }}
-            QListWidget {{ background: transparent; border: none; color: {design.TEXT}; font-family: 'Segoe UI Variable Text', 'Segoe UI'; font-size: 14px; outline: none; }}
+            QPushButton[link="true"]:hover, QPushButton[link="true"]:focus {{ color: {GREYS['TEXT']}; }}
+            QListWidget {{ background: transparent; border: none; color: {GREYS['TEXT']}; font-family: 'Segoe UI Variable Text', 'Segoe UI'; font-size: 14px; outline: none; }}
             QScrollBar:vertical {{ width: 6px; background: transparent; }}
-            QScrollBar::handle:vertical {{ background: {design.BUTTON_EDGE}; border-radius: 3px; min-height: 28px; }}
+            QScrollBar::handle:vertical {{ background: {GREYS['BUTTON_EDGE']}; border-radius: 3px; min-height: 28px; }}
             QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
             QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
         """
@@ -824,6 +880,8 @@ class MediaPlayer(QWidget):
         self._spots = []
         wash = float(bool(self._look))
         self._wash.to(wash, 420) if animate else self._wash.snap(wash)
+        if (before[0] in SHOW) != (look in SHOW):  # into or out of the night panel: at once, not at the colour's first step
+            self._set_accent(getattr(self, "_raw", target))
         if target == self._accent_anim.target:
             return
         if animate:
@@ -832,7 +890,11 @@ class MediaPlayer(QWidget):
             self._accent_anim.snap(target)
 
     def _set_accent(self, color) -> None:
-        self._accent = QColor(color)
+        from .dialogs import ink_of
+        self._raw = QColor(color)
+        night = self._look in SHOW  # the show's albums: the dark panel and their bright colours, as before the redesign
+        tint_greys(self._raw, night)  # the panel's greys follow the same hue, so the light and the panel mix
+        self._accent = QColor(self._raw if night else ink_of(self._raw.name()))  # darkened only to read on the grey panel
         self._restyle()
 
     def _ground_picture(self) -> QPixmap:
@@ -842,6 +904,7 @@ class MediaPlayer(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         if self._bare:  # only what is inside, for the picture of the change of shape
+            self._drone_light(p)
             if self._wash.value > 0:
                 self._light(p)
                 self._fall(p)
@@ -882,7 +945,7 @@ class MediaPlayer(QWidget):
         ratio, at = self.devicePixelRatioF(), self.lists.mapTo(self, QPoint(0, 0))
         picture = QPixmap(self.lists.size() * ratio)
         picture.setDevicePixelRatio(ratio)
-        picture.fill(QColor(design.BG))
+        picture.fill(grey("BG"))
         p = QPainter(picture)
         p.setRenderHint(QPainter.Antialiasing)
         p.translate(-at)
@@ -894,23 +957,47 @@ class MediaPlayer(QWidget):
     def _paint_ground(self, p: QPainter) -> None:
         r = QRectF(self.rect()).adjusted(4, 4, -4, -4)
         radius = r.height() / 2 if self.mode == "collapsed" else 18 * self._scale
-        edge = QPen(self._accent, 2)
-        if self._wash.value > 0:
-            second = QColor(self._tones[1])
-            way = QLinearGradient(r.topRight(), r.bottomLeft())
-            way.setColorAt(0.35, self._accent)
-            way.setColorAt(1.0, second)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(design.BG))
-            p.drawRoundedRect(r, radius, radius)
-            self._light(p)
-            if self._look:
-                edge = QPen(way, 2)
-            p.setBrush(Qt.NoBrush)
-        else:
-            p.setBrush(QColor(design.BG))
-        p.setPen(edge)
+        # the panel itself: lighter at the top, deeper at the bottom, never one flat grey
+        base = QLinearGradient(r.topLeft(), r.bottomLeft())
+        base.setColorAt(0.0, grey("RAISED"))
+        base.setColorAt(0.55, grey("BG"))
+        base.setColorAt(1.0, grey("DEEP"))
+        p.setPen(Qt.NoPen)
+        p.setBrush(base)
         p.drawRoundedRect(r, radius, radius)
+        self._drone_light(p)
+        if self._wash.value > 0:
+            self._light(p)
+        # the rim: the light's own colour where it comes from, melting into the panel's edge away from it
+        hue = QColor(getattr(self, "_raw", self._accent))
+        first = shade(hue, 0.55, 0.52)
+        second = shade(QColor(self._tones[1]), 0.45, 0.58) if self._look else grey("EDGE")
+        way = QLinearGradient(r.topRight(), r.bottomLeft())
+        way.setColorAt(0.0, first)
+        way.setColorAt(0.3, first)
+        way.setColorAt(1.0, second)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(way, 1.6))
+        p.drawRoundedRect(r, radius, radius)
+        p.setPen(QPen(QColor(255, 255, 255, 60), 1))  # a thin highlight just inside, like the selected card
+        inner = r.adjusted(2, 2, -2, -2)
+        p.drawRoundedRect(inner, max(0.0, radius - 2), max(0.0, radius - 2))
+
+    def _drone_light(self, p: QPainter) -> None:
+        """The drone's colour glowing from the top corner while no cover lends the player its light."""
+        strength = 1.0 - self._wash.value
+        if strength <= 0:
+            return
+        r = QRectF(self.rect()).adjusted(4, 4, -4, -4)
+        radius = r.height() / 2 if self.mode == "collapsed" else 18 * self._scale
+        shape = QPainterPath()
+        shape.addRoundedRect(r, radius, radius)
+        p.save()
+        p.setClipPath(shape)
+        own = QColor(accent_for(self._character, self.cfg.nori_accent))
+        partner = shade(own, 0.5, 0.74, -0.07)  # a neighbour on the colour wheel, never the opposite
+        self._glow.light(p, self.size(), self.devicePixelRatioF(), own, partner, strength * 0.85)
+        p.restore()
 
     def _light(self, p: QPainter) -> None:
         """The song's light behind everything the window shows."""
@@ -932,6 +1019,9 @@ class MediaPlayer(QWidget):
             k, self.karaoke = self.karaoke, None
             k.leave()
         turns = mode != self.mode and duration(Morph.SPAN, True) and not (mode == "hidden" and not self.isVisible())
+        if mode == "collapsed" and self.mode != "collapsed":  # for portrait(): how it looks open, as it becomes a button
+            # shown open, grabbed; not shown yet (it starts as a button) or hidden, drawn open for a moment, unseen
+            self._portrait = (*self.portrait(), self.mode if self.mode in ("mini", "expanded") else self.prev_mode, self._scale)
         before = None
         if turns:
             self.morph.stop()
@@ -984,6 +1074,47 @@ class MediaPlayer(QWidget):
     def _corner(self) -> float:
         return (self.height() - 8) / 2 if self.mode == "collapsed" else 18.0 * self._scale
 
+    def portrait(self) -> tuple[QPixmap, tuple[int, int]]:
+        """The player as it looks open (small or large) and its size then, for the picture on the settings' Player page.
+        Grabbed when it shows that form; hidden, it is drawn for a moment in that form while still hidden and put back as it
+        was (nothing on the screen moves); collapsed into its button, the picture taken as it became one (set_mode), in
+        its size now; the button itself only if there is none."""
+        form = self.mode if self.mode in ("mini", "expanded") else self.prev_mode
+        if self.isVisible() and self.mode == form:
+            return self.grab(), (self.width(), self.height())
+        if self.isVisible():
+            if self._portrait is not None and self._portrait[2] == form:
+                picture, (w, h), _form, scale = self._portrait
+                k = self._scale / scale  # resized since: the same picture, in the new size
+                return picture, (max(1, round(w * k)), max(1, round(h * k)))
+            return self.grab(), (self.width(), self.height())
+        hidden = {part: part.isHidden() for part in (self.pill, self.main, self.extra, self.sung)}
+        mode, least, most, size = self.mode, self.minimumSize(), self.maximumSize(), self.size()
+        self.blockSignals(True)  # nobody is told it moved: it did not
+        try:
+            self.mode = form
+            self.pill.setVisible(False)
+            self.main.setVisible(True)
+            self.extra.setVisible(form == "expanded")
+            self.sung.setVisible(form == "mini" and self._sings())
+            self._margins()
+            self.setFixedWidth(round(WIDTHS[form] * self._scale))
+            self.setMinimumHeight(0)
+            self.setMaximumHeight(16777215)
+            self.adjustSize()
+            self.setFixedHeight(self.sizeHint().height())
+            self.tab_line.go(self.tabs.checkedButton(), animate=False)
+            return self.grab(), (self.width(), self.height())
+        finally:
+            for part, was in hidden.items():
+                part.setHidden(was)
+            self.mode = mode
+            self._margins()
+            self.setMinimumSize(least)
+            self.setMaximumSize(most)
+            self.resize(size)
+            self.blockSignals(False)
+
     def show_player(self) -> None:
         if self.karaoke is not None:
             return  # it is seen as large as it can be
@@ -994,15 +1125,13 @@ class MediaPlayer(QWidget):
         manual = self.cfg.placement == "manual" and self.cfg.x is not None and self.cfg.y is not None
         if manual:
             pos = QPoint(self.cfg.x, self.cfg.y)
-        else:
-            a = self.avatar.frameGeometry()
-            # beside the desk: the room a tail takes under it is part of her window, not of where she stands
-            floor = a.bottom() - getattr(self.avatar, "below", 0) - 6
         screen = QApplication.screenAt(self.avatar.frameGeometry().center()) or QApplication.primaryScreen()
         area = screen.availableGeometry()
         if not manual:
-            pos = QPoint(*placement.next_to((a.left(), a.top(), a.right(), floor), (self.width(), self.height()),
-                                            (area.left(), area.top(), area.right(), area.bottom())))
+            a = self.avatar.frameGeometry()
+            # beside the desk: the room a tail takes under it is part of her window, not of where she stands
+            pos = QPoint(*placement.beside_her((a.left(), a.top(), a.right(), a.bottom()), getattr(self.avatar, "below", 0),
+                                               (self.width(), self.height()), (area.left(), area.top(), area.right(), area.bottom())))
         x = max(area.left(), min(pos.x(), area.right() - self.width() + 1))
         y = max(area.top(), min(pos.y(), area.bottom() - self.height() + 1))
         self.move(x, y)
@@ -1977,6 +2106,14 @@ class MediaPlayer(QWidget):
         external = ext is not None and ext.status == sessions.PLAYING
         on = self.cfg.dance and (local or external)
         self.dance.emit(on, self.beat.pulse(time.monotonic()) if local else 0.0)
+        if self.history is not None:  # what plays, for "what was that song?" (never the soundtrack that comes with her)
+            if local and self.track is not None:
+                self.history.note(self.track.title, self.track.artist, "local", self.track.path, builtin=self.track.builtin)
+            elif external:
+                self.history.note(ext.title or "", ext.artist or "", ext.name)
+            else:
+                self.history.note("")
+            self.history.tick()
         if on:  # which title she is listening to: the avatar notices a new one
             title = (self.track.title if local and self.track is not None else ext.title if external else "") or ""
             if title and title != self._dance_title:
@@ -2050,6 +2187,12 @@ class MediaPlayer(QWidget):
                 self._show_cover(None)
                 self._external_thumb_key = ""
                 self._show_progress(0, 0)
+        nothing = self.track is None if local else ext is None  # nothing loaded: the controls look as dead as they are
+        for button in (self.b_prev, self.b_next):
+            button.setEnabled(not nothing)
+        if nothing:
+            self.b_shuffle.setEnabled(False)
+            self.b_repeat.setEnabled(False)
         self.progress.setEnabled((self.player.duration() > 0) if local else
                                  (ext is not None and ext.can_seek and ext.duration > 0))
         self._show_volume()

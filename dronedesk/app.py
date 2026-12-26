@@ -8,6 +8,7 @@ background threads while DroneDesk already shows she is waking up.
 from __future__ import annotations
 
 import hashlib
+import math
 import json
 import logging
 import logging.handlers
@@ -21,14 +22,15 @@ from pathlib import Path
 from PySide6.QtCore import QLockFile, QObject, QPoint, QPointF, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtGui import QActionGroup, QCursor, QIcon
-from PySide6.QtWidgets import QApplication, QInputDialog, QMenu, QMessageBox, QSystemTrayIcon
+from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
 from . import __version__
 from .ai import LocalAI, build_context
-from . import i18n
+from . import i18n, io_mode, tiers
 from .i18n import T, state_label
 from .assistant import Assistant, State
 from .catalog import Catalog
+from .chat_log import ChatLog
 from .commands.custom import CustomStore
 from .entities import EntityStore
 from .latinize import Latinizer
@@ -51,7 +53,7 @@ from .ui.productivity_panels import MemoryPanel, ReminderCard, RemindersPanel
 from .productivity import setup as productivity_setup
 from .ui.live import Hub
 from .ui.look_page import Place
-from .ui.hotkey import Hotkey, hotkey_label
+from .ui.hotkey import CHAT_DEFAULTS, CHAT_SPARES, Hotkey, held_elsewhere, hotkey_label, norm
 from .power import PowerSaver, read_power
 from .knowledge import Knowledge
 from .schedule import Schedule, load_ics_sources
@@ -67,6 +69,8 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 class Bridge(QObject):
     """Everything crossing from a worker thread into the GUI goes through these signals."""
 
+    part_failed = Signal(str, str)  # ("voice" | "hearing", what broke): the crash catcher (health.py)
+
     state = Signal(object)
     bubble = Signal(str, str)
     mic_level = Signal(float)
@@ -76,11 +80,17 @@ class Bridge(QObject):
     heard_partial = Signal(str)
     stt_ready = Signal()
     problem = Signal(str)
+    slow_reply = Signal()  # the voice was slow to start several times (tts.Speaker.on_slow)
     voice_ready = Signal()
     character = Signal(str)  # the assistant switched the drone by voice ("переключись на Ви")
     event = Signal(str)  # the character should react: timer | alarm | charge
     quiet = Signal(bool)  # quiet mode was switched by voice ("тихий режим")
     reminder = Signal(int, str, str)  # a reminder was said: id, words, related file -> the reminder card
+    chat = Signal(object)  # a message for the chat (docs/V3_PLAN.md Part B): {"type": "me" | "me_fix" | "her" | "stream", ...}
+    status = Signal(str)  # her hands' own words for the status line: paused, a countdown, "say continue" ("" = back to the state)
+    point = Signal(object, str, float)  # ring this screen rectangle (physical pixels) with this label for so many seconds
+    later = Signal(object)  # a function to run on the interface's thread (dictation's words, read on the recogniser's worker)
+    open = Signal(str)  # her answer opens a window: "memory" | "permissions" | "activity" (docs/V3_PLAN.md F3, F5, F6)
 
 
 class _UiAdapter:
@@ -94,6 +104,25 @@ class _UiAdapter:
 
     def bubble(self, text: str, kind: str) -> None:
         self.bridge.bubble.emit(text, kind)
+
+    def chat(self, event: dict) -> None:
+        self.bridge.chat.emit(dict(event))
+
+    def open(self, where: str) -> None:
+        self.bridge.open.emit(str(where))
+
+
+def lowest_priority() -> None:
+    """The calling thread runs at idle priority (Windows): a model coming back must not slow her hearing. Best effort."""
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetCurrentThread.restype = ctypes.c_void_p
+        kernel32.SetThreadPriority.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        kernel32.SetThreadPriority(kernel32.GetCurrentThread(), -15)  # THREAD_PRIORITY_IDLE
+    except Exception:  # noqa: BLE001 - not Windows, or refused: it simply loads at normal priority
+        log.debug("could not lower the thread's priority", exc_info=True)
 
 
 class SilentSpeaker:
@@ -167,11 +196,24 @@ def set_autostart(enabled: bool) -> None:
                 pass
 
 
+MODELS_AFTER_MS = 800  # the models start loading this long after her window is up (idea 15)
+RESTART = 3  # exit code: start_dronedesk.pyw starts the program again (it restarts on any code but 0)
+
+
 class DroneDeskApp:
     def __init__(self, app: QApplication) -> None:
         self.app = app
+        self._born = time.perf_counter()  # for "interface ready in X s" (idea 15: she shows first, the models load after)
         self.settings = Settings.load()
         i18n.set_language(self.settings.ui.language, self.settings.ui.clock_format)  # before anything says a word
+        try:  # the performance tier (Light / Medium / High) picks the voice engines before the voice is built
+            self.tier, changed = tiers.settle(self.settings)
+            if changed:
+                self.settings.save()
+        except Exception:  # noqa: BLE001 - the settings as they are still work
+            log.exception("performance tier check failed")
+            self.tier = "medium"
+        self._slow_said = False  # "try Light" is suggested at most once a run
         self.bridge = Bridge()
         data = data_dir()
         self.aliases = AliasStore(data / "aliases.json")
@@ -220,27 +262,26 @@ class DroneDeskApp:
                 on_level=self.bridge.voice_level.emit,
                 on_end=lambda _completed: self.bridge.speech_ended.emit(),
                 on_problem=self.bridge.problem.emit,
+                on_slow=self.bridge.slow_reply.emit,
             )
         except VoiceError as error:
             self.voice_problem = str(error)
             self.speaker = SilentSpeaker()
+        from .health import Health
+
+        self.health = Health()  # the crash catcher's record (IDEAS_PLAN item 20)
+        self.speaker.on_crash = lambda text: self.bridge.part_failed.emit("voice", text)
 
         self.stt_problem = ""
         hearing_ready = threading.Event()  # the voice model loads after the recogniser: together they took five times as long
         self.speaker.start_gate = hearing_ready
-        try:
-            self.listener: Listener | None = Listener(
-                self.settings.stt,
-                on_partial=self.bridge.heard_partial.emit,
-                on_final=self.bridge.heard_final.emit,
-                on_level=self.bridge.mic_level.emit,
-                on_error=lambda text: (hearing_ready.set(), self.bridge.problem.emit(text)),
-                on_ready=lambda: (hearing_ready.set(), self.bridge.stt_ready.emit()),
-            )
-        except SttError as error:
-            self.stt_problem = str(error)
-            self.listener = None
-            hearing_ready.set()
+        self._hearing_ready = hearing_ready
+        self._heard_before = False  # the first "ready" greets; a later one (input back to voice) only says she hears again
+        self.listener: Listener | None = None
+        if io_mode.hears(self.settings):
+            self.listener = self._make_listener()
+        else:
+            hearing_ready.set()  # typing only: the recogniser is never loaded (about 2.7 GB less)
 
         self.entities = EntityStore(data_dir() / "entities.json")
         self.engine.entities = self.entities
@@ -250,14 +291,71 @@ class DroneDeskApp:
                                    _UiAdapter(self.bridge), ai=self.ai,
                                    latinizer=Latinizer(self.settings.ai) if self.settings.ai.enabled else None, entities=self.entities,
                                    timers=self.timers, schedule=self.schedule)
+        self.assistant.brief_path = data / "morning_brief.txt"  # the day of the last morning brief: once a day, restarts too
+        # The chat (docs/V3_PLAN.md Part B): its history is written down only while memory is on, never sent anywhere.
+        self.chat_log = ChatLog(data / "chat_log.json", keep=lambda: bool(self.settings.memory_enabled))
+        from .media.history import PlayHistory
+        from .tools import media as media_history_tools
+
+        self.played = PlayHistory(data / "played.json", keep=lambda: bool(self.settings.memory_enabled))  # IDEAS_PLAN item 13
+        media_history_tools.HISTORY = self.played
+        self.chat_panel = None  # made the first time it opens
+        self.type_box = None  # the typing box by her (ui/type_box.py), made the first time it opens
+        self._typed_until = 0.0  # till then her answers show in the bubble even with the bubble off: she was typed to
+        self._mouth_until, self._mouth_phase = 0.0, 0
+        self._mouth_tick = QTimer(interval=70, timeout=self._mouth_step)
+        # The Skydive layer (docs/V3_PLAN.md Part C): the status line under her, the ring she points with, and Esc twice.
+        from .ui.pointer import Pointer
+        from .ui.status_line import StatusLine
+
+        self.status_line = StatusLine()
+        self.status_line.avoid = lambda: self.type_box.geometry() if self.type_box is not None and self.type_box.isVisible() else None
+        self.pointer = Pointer()
+        self._hands_words = ""
+        self._esc_presses: list[float] = []
+        self._esc_down = False
+        self._esc_watch = QTimer(interval=35, timeout=self._watch_esc)
+        hands = getattr(self.registry, "hands", None)
+        if hands is not None:
+            hands.status = self.bridge.status.emit
+            hands.show = lambda rect, label, seconds: self.bridge.point.emit(tuple(rect), label, float(seconds))
+            hands.note = lambda text: self.bridge.chat.emit({"type": "her", "text": text, "kind": "status"})
+        # Dictation anywhere (dronedesk/dictation.py, docs/V3_PLAN.md F1): its own keys; her microphone and recogniser.
+        from .dictation import Dictation
+
+        self._dictation_words = ""
+        self.dictation = Dictation(
+            lambda: self.listener if io_mode.hears(self.settings) else None,
+            status=self._on_dictation_status, problem=lambda text: self._on_bubble(text, "error"),
+            post=self.bridge.later.emit, started=self._dictation_started, ended=self._dictation_ended,
+            words=lambda: list(self.settings.dictation.words or []), language=lambda: self.settings.dictation.language,
+            sounds=lambda: bool(self.settings.dictation.sounds), longest=lambda: self.settings.dictation.max_seconds)
+        self._dictation_tick = QTimer(interval=40, timeout=self.dictation.tick)
+
+        # docs/V3_PLAN.md F4: watched folders and repeated commands (read-only looks every 10 s on a thread of their own)
+        from .watches import Watches
+
+        self.watches = Watches(data / "watches.json", resolve=self._folder_named, what=self._action_words)
+        self.assistant.watches = self.watches
+        self.watches.start()
+
+        # docs/V3_PLAN.md F7: her questions answered on the phone; off until the user pairs a Telegram bot of their own
+        from .phone import Phone
+        from .productivity.credentials import default_vault
+
+        self.phone = Phone(self.settings.phone, default_vault(), self.settings.save)
+        self.assistant.phone = self.phone
 
         if self.listener is not None:
-            self.listener.deaf_source = self.assistant.is_deaf  # the microphone hears nothing while she talks
-            self.listener.listening_source = lambda: self.assistant.state is State.LISTENING
+            self._wire_listener(self.listener)
 
         # ------------------------------------------------------- signals
         b = self.bridge
         b.state.connect(self._on_state)
+        b.status.connect(self._on_hands_status)
+        b.point.connect(self._on_point)
+        b.later.connect(lambda fn: fn())
+        b.open.connect(self._open_where)
         b.bubble.connect(self._on_bubble)
         b.mic_level.connect(lambda v: setattr(self.avatar, "mic_level", v))
         b.voice_level.connect(lambda v: setattr(self.avatar, "voice_level", v))
@@ -267,6 +365,8 @@ class DroneDeskApp:
         b.heard_partial.connect(self.assistant.on_partial)
         b.stt_ready.connect(self._on_stt_ready)
         b.problem.connect(lambda text: self._on_bubble(text, "error"))
+        b.part_failed.connect(self._part_failed)
+        b.slow_reply.connect(self._on_slow_reply)
         b.voice_ready.connect(lambda: log.info("voice ready"))
         b.character.connect(self._apply_drone)
         b.quiet.connect(self._apply_quiet)
@@ -274,6 +374,7 @@ class DroneDeskApp:
         self.reminder_card = ReminderCard()
         self.reminder_card.acted.connect(self._on_reminder_card)
         b.reminder.connect(self._show_reminder_card)
+        b.chat.connect(self._on_chat)
         self.assistant.on_reminder = lambda due: self.bridge.reminder.emit(due.reminder.id, due.words, due.reminder.related) \
             if self.settings.productivity.reminder_card else None
         self._panels: dict = {}
@@ -286,8 +387,14 @@ class DroneDeskApp:
         self.ai.context = lambda: build_context(time.time(), self.knowledge, self.timers, self.schedule, self.assistant.last_said)
         self.assistant.on_quiet = self.bridge.quiet.emit
         self.assistant.on_settings = self.settings.save
+        # The agent (dronedesk/agent): its model is the user's own Ollama, its log the productivity database.
+        from .agent.activity import ActivityLog
+        from .agent.brain import SettingsBrain
+
+        self.assistant.activity = ActivityLog(self.productivity.store, enabled=self.settings.agent.activity_log)
+        self.assistant.brain = SettingsBrain(self.settings.ai, self.settings.agent)
         self.assistant.on_event = self.bridge.event.emit
-        self.avatar.clicked.connect(self.assistant.activate)
+        self.avatar.clicked.connect(self._call)
         self.avatar.moved.connect(self._on_moved)
         self.avatar.menu_requested.connect(lambda pos: self.popup.open_at(QRect(pos, QSize(1, 1))))
 
@@ -304,10 +411,10 @@ class DroneDeskApp:
 
         if 5 <= __import__('datetime').datetime.now().hour < 11:
             QTimer.singleShot(1500, lambda: self.avatar.react('charge'))  # the first appearance of the morning: a hop
-        self.hotkey = Hotkey(self.settings.wake.hotkey)
-        self.hotkey.pressed.connect(self.assistant.activate)
-        self.hotkey.failed.connect(lambda text: self._on_bubble(text, "error"))
-        self.hotkey.start()
+        self.hotkey = self.chat_hotkey = self.dictation_hotkey = None
+        self._start_hotkeys()
+        self.bubble.on_click = lambda: self._open_box()  # a click on what she said: the typing box, to answer her
+        self.bubble.beside = self._beside_her  # it steps aside from the player and the typing box, music on or off
 
         self.show_server = QLocalServer()  # a second start of the program brings this one forward
         QLocalServer.removeServer(_show_channel())
@@ -332,7 +439,6 @@ class DroneDeskApp:
             if problem:
                 self._on_bubble(problem, "error")
 
-        threading.Thread(target=self._background_start, name="dronedesk-start", daemon=True).start()
         self._apply_drone(self.assistant.character.id, load_avatar=False)
         self._intro = None
         self._voice_loaded = False  # her greeting in the intro is said only once the voice is there
@@ -342,18 +448,59 @@ class DroneDeskApp:
         elif self.settings.ui.intro_on_start and self.settings.ui.animation not in ("reduced", "off"):
             self.avatar.hide()  # she arrives with the short intro, not before it
             QTimer.singleShot(0, lambda: self._show_intro(skip_title=False, short=True))
-        if self.listener is not None:
+        QTimer.singleShot(0, self._interface_ready)
+        # Idea 15: she, the tray and the bubble are on the screen first; the recogniser and the voice start loading a
+        # beat later, so the first frames (and the intro) are not fighting tens of seconds of model loading for the CPU.
+        QTimer.singleShot(MODELS_AFTER_MS, self._start_models)
+        if self.listener is None and not io_mode.hears(self.settings):
+            QTimer.singleShot(0, self._on_stt_ready)  # nothing to wait for: she waits for typed words at once
+
+    def _interface_ready(self) -> None:
+        log.info("interface ready in %.1f s (input %s, output %s)", time.perf_counter() - self._born,
+                 io_mode.input_mode(self.settings), io_mode.output_mode(self.settings))
+
+    def _start_models(self) -> None:
+        threading.Thread(target=self._background_start, name="dronedesk-start", daemon=True).start()
+        if self.listener is not None and not getattr(self.listener, "is_alive", lambda: False)():
             self.listener.start()
 
     # ------------------------------------------------------------ startup
 
-    def _background_start(self) -> None:
+    def _make_listener(self) -> Listener | None:
+        """A new speech recogniser (it loads its models on its own thread). Callbacks from a listener that was shut down
+        meanwhile (input switched to text) are ignored."""
+        ready = self._hearing_ready
+        listener = None
+
+        def current() -> bool:
+            return listener is not None and self.listener is listener
+
         try:
-            self.speaker.load()
-            self.bridge.voice_ready.emit()
-        except Exception as error:  # noqa: BLE001
-            log.exception("voice failed to load")
-            self.bridge.problem.emit(str(error) if isinstance(error, (VoiceError, RvcError, XttsError)) else "Не удалось загрузить голос.")
+            listener = Listener(
+                self.settings.stt,
+                on_partial=lambda text: current() and self.bridge.heard_partial.emit(text),
+                on_final=lambda *args: current() and self.bridge.heard_final.emit(*args),
+                on_level=lambda level: current() and self.bridge.mic_level.emit(level),
+                on_error=lambda text: (ready.set(), current() and self.bridge.problem.emit(text)),
+                on_ready=lambda: (ready.set(), current() and self.bridge.stt_ready.emit()),
+            )
+        except SttError as error:
+            self.stt_problem = str(error)
+            ready.set()
+            return None
+        self.stt_problem = ""
+        return listener
+
+    def _background_start(self) -> None:
+        if not io_mode.voice_wanted(self.settings):
+            log.info("answers are text only: no voice is loaded")
+        else:
+            try:
+                self.speaker.load()
+                self.bridge.voice_ready.emit()
+            except Exception as error:  # noqa: BLE001
+                log.exception("voice failed to load")
+                self.bridge.problem.emit(str(error) if isinstance(error, (VoiceError, RvcError, XttsError)) else "Не удалось загрузить голос.")
         if self.settings.calendar.ics:
             self._refresh_calendars()
         try:
@@ -382,6 +529,13 @@ class DroneDeskApp:
     def _on_stt_ready(self) -> None:
         self.assistant.start()
         hotkey = hotkey_label(self.settings.wake.hotkey)
+        again, self._heard_before = self._heard_before, True
+        if again:
+            self._on_bubble("Снова тебя слышу.", "status")
+            return
+        if not io_mode.hears(self.settings):
+            self._on_bubble(f"{self._greeting()} Нажми {hotkey} или кликни по мне, чтобы написать.", "status")
+            return
         if self.settings.stt.diagnostic:
             mic = getattr(self.listener, "active_device", "") or "по умолчанию"
             text = f"Проверка слуха включена. Микрофон: {mic}."
@@ -396,6 +550,8 @@ class DroneDeskApp:
     def _on_tick(self) -> None:
         self.assistant.tick()
         self._ticks += 1
+        if self._ticks % 40 == 0:
+            self._watch_parts()  # every 10 s: a hearing thread that ended without a word
         if self._ticks % 240 == 0:
             self._ambient()  # once a minute
         if self._ticks % 14400 == 0 and self.settings.calendar.ics:  # once an hour
@@ -454,8 +610,11 @@ class DroneDeskApp:
 
     def _on_state(self, state: State) -> None:
         self.avatar.set_state(state)
+        self._show_status(state)
         self.bubble.hold(state is State.SPEAKING)
-        self.tray.setToolTip(f"{PRODUCT}: {state_label(state)}")
+        reactions = getattr(getattr(self, "assistant", None), "reactions", None)
+        mood = reactions.lasting.words(reactions.character_id) if reactions is not None else ""  # her lasting mood, softly: the tray's hint
+        self.tray.setToolTip(f"{PRODUCT}: {state_label(state)}" + (f" · {mood}" if mood else ""))
         self._refresh_popup()
         if to_ui(state) is UiState.IDLE:
             # What the bubble said about listening or hearing is over; do not let it linger.
@@ -465,7 +624,8 @@ class DroneDeskApp:
         text = i18n.localize(text, kind)  # in English nothing Russian is shown (i18n.py)
         if kind in ("success", "error"):
             self.avatar.flash(kind == "success")
-        if self.settings.ui.show_bubble:
+        # Typed words are answered in the bubble even when it is turned off: the typing box has no other place for it.
+        if self.settings.ui.show_bubble or time.monotonic() < getattr(self, "_typed_until", 0.0):
             self.bubble.show_text(text, kind, self.avatar.frameGeometry())
 
     def _on_moved(self, pos: QPoint) -> None:
@@ -481,6 +641,8 @@ class DroneDeskApp:
         if (x, y) != (pos.x(), pos.y()):
             self._glide(x, y)
         self.bubble.reposition(self.avatar.frameGeometry())
+        self.status_line.follow(self.avatar.frameGeometry())
+        self._box_follow()
         if self.player is not None and self.player.isVisible():
             self.player.follow_avatar()
 
@@ -496,16 +658,25 @@ class DroneDeskApp:
                                             speaking=lambda: bool(getattr(self.speaker, "busy", False)),
                                             save=self.settings.save)
         hub.player = self.player
-        self.player.on_library = lambda albums: self.entities.set_library(player_ui.library.artists(albums, self.player.folders()))
+        from .media.moods import MoodIndex
+
+        self.player.moods = MoodIndex(data_dir() / "music_moods.json")  # "включи что-нибудь спокойное" (IDEAS_PLAN item 11)
+
+        def on_library(albums) -> None:
+            self.entities.set_library(player_ui.library.artists(albums, self.player.folders()))
+            self.player.measure_moods()  # the songs not measured yet, in the background at Idle priority
+
+        self.player.on_library = on_library
         if self.player.library_ready.is_set():
             self.player.on_library(self.player.albums)
         media_tools.PLAYER = SimpleNamespace(hub=hub, window=self.player)
+        self.player.history = self.played
         self.player.set_character(self.assistant.character.id, animate=False)
-        self.avatar.music_intensity = self.settings.media.dance_intensity / 100
+        self.avatar.music_intensity = self._dance_strength()
         self.player.dance.connect(self.avatar.set_music)
         self.player.track_changed.connect(self.avatar.set_track)
-        self.bubble.beside = lambda: self.player.geometry() if self.player is not None and self.player.isVisible() else None
         self.player.placed.connect(lambda: self.bubble.reposition(self.bubble.anchor))
+        self.player.placed.connect(self._box_follow)
         self.player.song_started.connect(self._about_song)
         self.player.message.connect(lambda text: self._on_bubble(text, "error"))
 
@@ -523,10 +694,24 @@ class DroneDeskApp:
             self._on_bubble(beat.text, "status")
             self.avatar.react(beat.react)
 
+    def _dance_strength(self) -> float:
+        """How far she moves to the music (docs/IDEAS_PLAN.md item 12): the user's slider; with Windows' "Animation
+        effects" off, or the app's reduced animation, 40 % of it; nothing with the app's animation off."""
+        strength = self.settings.media.dance_intensity / 100
+        if self.settings.ui.animation == "off":
+            return 0.0
+        try:
+            from .tools import winapi
+
+            calm = not winapi.animations_on()
+        except Exception:  # noqa: BLE001 - not Windows, or the call failed: the slider alone
+            calm = False
+        return strength * 0.4 if calm or self.settings.ui.animation == "reduced" else strength
+
     def _apply_media_settings(self) -> None:
         """After the settings dialog: the player follows at once (folders are read again, nothing restarts)."""
         m = self.settings.media
-        self.avatar.music_intensity = m.dance_intensity / 100
+        self.avatar.music_intensity = self._dance_strength()
         if self.player is None:
             if m.enabled:
                 self._start_player()
@@ -566,7 +751,8 @@ class DroneDeskApp:
     def _tray_state(self) -> TrayState:
         """What the popup shows, read from what is really running."""
         return TrayState(self.assistant.character.display_name, self.assistant.state, hotkey_label(self.settings.wake.hotkey),
-                         self.settings.voice.quiet, self.player is not None and self.player.isVisible())
+                         self.settings.voice.quiet, self.player is not None and self.player.isVisible(),
+                         io_mode.summary(self.settings))
 
     def _refresh_popup(self) -> None:
         popup = getattr(self, "popup", None)
@@ -617,6 +803,7 @@ class DroneDeskApp:
             return
         self.avatar.move(at.toPoint())
         self.bubble.reposition(self.avatar.frameGeometry())
+        self._box_follow()
         player = getattr(self, "player", None)  # at the very start there is none yet
         if player is not None and player.isVisible():
             player.follow_avatar()
@@ -661,6 +848,7 @@ class DroneDeskApp:
         menu.addAction(T("Мои названия…", "My names…"), lambda: AliasDialog(self.aliases).exec())
         menu.addAction(T("Мои команды…", "My commands…"), lambda: CommandsDialog(self.custom, self.engine.check_custom).exec())
         menu.addAction(T("Напоминания и задачи…", "Reminders and tasks…"), self._open_reminders)
+        menu.addAction(T("История чата…", "Chat history…"), lambda: self._open_chat())  # the whole chat (V3 Part B)
         menu.addAction(T("Память…", "Memory…"), self._open_memory)
         menu.addAction(T("Подключения…", "Connections…"), self._open_connections)
         menu.addAction(T("Что она умеет…", "What she can do…"), self._show_help)
@@ -676,6 +864,7 @@ class DroneDeskApp:
             self.voice_actions[key] = action
         extra.addAction(T("Подобрать имя по голосу…", "Tune her name to my voice…"), self._calibrate_name)
         extra.addAction(T("Проверка готовности…", "Readiness check…"), self._selfcheck)
+        extra.addAction(T("Настроить заново…", "Set up again…"), self._setup_again)
         self.power_action = extra.addAction(T("Экономить батарею", "Save battery"), self._toggle_power_saver)
         self.power_action.setCheckable(True)
         self.power_action.setChecked(self.settings.power.saver)
@@ -691,7 +880,7 @@ class DroneDeskApp:
             old.close()
             old.deleteLater()
         self.popup = TrayPopup(self._tray_state, {
-            "listen": self.assistant.activate, "type": self._type_command, "quiet": self._set_quiet, "player": self._toggle_player,
+            "listen": self._call, "type": self._type_command, "modes": self._fill_modes, "quiet": self._set_quiet, "player": self._toggle_player,
             "sleep": self._toggle_sleep, "settings": self._open_settings}, self.character_menu, menu)
 
     # --------------------------------------------------- characters, icon, about
@@ -798,6 +987,7 @@ class DroneDeskApp:
         self.avatar.setWindowIcon(icon)
         self._move_to_anchor(anchor)
         self.bubble.reposition(self.avatar.frameGeometry())
+        self._box_follow()
         if getattr(self, "player", None) is not None and self.player.isVisible():
             self.player.follow_avatar()
         if announce:
@@ -898,6 +1088,16 @@ class DroneDeskApp:
         ui_dialogs.set_accent(color)
         self.bubble.set_accent(color)
         self.avatar.set_accent(color)  # the notes over her while music plays
+        panel = getattr(self, "chat_panel", None)
+        if panel is not None:
+            panel.set_drone(self.assistant.character.display_name, color, self._mood_words())
+        box = getattr(self, "type_box", None)
+        if box is not None:
+            box.restyle(color)
+            box.set_name(self.assistant.character.display_name)
+        for overlay in (getattr(self, "status_line", None), getattr(self, "pointer", None)):
+            if overlay is not None:
+                overlay.set_accent(color)
         for menu in (getattr(self, "menu", None), getattr(self, "character_menu", None)):
             if menu is not None:
                 menu.setStyleSheet(ui_dialogs.menu_style())
@@ -929,6 +1129,7 @@ class DroneDeskApp:
         self.settings.save()
         self.avatar.show()
         self.bubble.reposition(self.avatar.frameGeometry())
+        self._box_follow()
         if getattr(self, "_player_hidden_for_intro", False) and self.player is not None:
             self._player_hidden_for_intro = False
             self.player.show()
@@ -956,10 +1157,453 @@ class DroneDeskApp:
             f"Murder Drones © Glitch Productions; DroneDesk — фанатский проект.</p>"
             f"<p style='color:gray'>Голос: фан-модель RVC, автор не указан (см. THIRD_PARTY_NOTICES.md).</p>")
 
+    def _call(self) -> None:
+        """A click on her or the hotkey: listen for a command, or, when she is only typed to, the box to type it in."""
+        if io_mode.hears(self.settings) and self.listener is not None:
+            self.assistant.activate()
+        else:
+            self._type_command()
+
+    # -------------------------------------------------- how you talk, how she answers
+
+    def _set_io(self, kind: str, value: str) -> None:
+        """The tray's quick switch: io.input or io.output."""
+        if value not in io_mode.MODES:
+            return
+        setattr(self.settings.io, kind, value)
+        self.settings.save()
+        self._apply_io()
+        self._refresh_popup()
+
+    def _apply_io(self) -> None:
+        """Memory follows the mode: what the mode does not use leaves memory, what it needs comes back in the background
+        (at the lowest priority, so hearing keeps up). Never blocks the interface."""
+        hears = io_mode.hears(self.settings)
+        if hears and self.listener is None and not self.stt_problem_permanent():
+            self._on_bubble("Слух возвращается…", "status")
+            self.listener = self._make_listener()
+            self.assistant.listener = self.listener
+            if self.listener is not None:
+                self._wire_listener(self.listener)
+                self.listener.start()
+            elif self.stt_problem:
+                self._on_bubble(self.stt_problem, "error")
+        elif not hears and self.listener is not None:
+            self.dictation.cancel()  # its microphone and recogniser are going away
+            listener, self.listener = self.listener, None
+            self.assistant.listener = None
+            listener.shutdown()  # its models go when its thread ends (stt.Listener._release)
+            self.mic_level_reset()
+            self.assistant.start()  # waiting for typed words, no microphone
+            log.info("input is text only: the recogniser was shut down")
+        voice = io_mode.voice_wanted(self.settings)
+        speaker = self.speaker
+        if not hasattr(speaker, "unload"):
+            return  # the silent stand-in: nothing to load or unload
+        if voice and speaker.off:
+            self._on_bubble("Мой голос возвращается…", "status")
+
+            def back() -> None:
+                lowest_priority()
+                try:
+                    speaker.load()
+                    self.bridge.voice_ready.emit()
+                except Exception as error:  # noqa: BLE001
+                    log.exception("voice failed to come back")
+                    self.bridge.problem.emit(str(error) if isinstance(error, (VoiceError, RvcError, XttsError)) else "Не удалось загрузить голос.")
+
+            threading.Thread(target=back, name="dronedesk-voice-back", daemon=True).start()
+        elif not voice and not speaker.off:
+            threading.Thread(target=speaker.unload, name="dronedesk-voice-off", daemon=True).start()  # closing workers takes seconds
+
+    def stt_problem_permanent(self) -> bool:
+        """A recogniser that cannot be made at all (its model is missing) is not tried again on every switch."""
+        return bool(self.stt_problem) and "модел" in self.stt_problem.lower()
+
+    def mic_level_reset(self) -> None:
+        self.bridge.mic_level.emit(0.0)
+
+    def _wire_listener(self, listener: Listener) -> None:
+        """What the assistant tells a new recogniser (the same as at the start)."""
+        listener.on_crash = lambda text: self.bridge.part_failed.emit("hearing", text)
+        listener.deaf_source = self.assistant.is_deaf  # the microphone hears nothing while she talks
+        listener.listening_source = lambda: self.assistant.state is State.LISTENING
+        listener.wants_whole = self.assistant.wants_whole_phrase
+        listener.calls_her = self.assistant.called_by_name
+
+    def _fill_modes(self) -> QMenu:
+        """The tray's quick switch: two groups of choices, ticked as they are now."""
+        menu = QMenu()
+        for kind, title in (("input", T("Как я говорю", "How I talk")), ("output", T("Как она отвечает", "How she answers"))):
+            menu.addSection(title)
+            group = QActionGroup(menu)
+            for value in io_mode.MODES:
+                action = menu.addAction(io_mode.label(kind, value))
+                action.setCheckable(True)
+                action.setChecked(getattr(self.settings.io, kind) == value)
+                group.addAction(action)
+                action.triggered.connect(lambda _on=False, k=kind, v=value: self._set_io(k, v))
+        self._modes_menu = menu
+        return menu
+
     def _type_command(self, words: str = "") -> None:
-        text, ok = QInputDialog.getText(None, PRODUCT, T("Команда или вопрос:", "A command or a question:"), text=words)
-        if ok and text.strip():
-            self._run_phrase(text.strip())
+        """"Type a command" (the tray, a click when she is only typed to): the typing box by her, `words` ready in it."""
+        self._open_box(words)
+
+    # ------------------------------------------------------------ the typing box (the user's wish of 25.12.2026)
+
+    TYPED_ANSWER_S = 120  # her answers to typed words show in the bubble this long, even with the bubble turned off
+
+    def _box(self):
+        if self.type_box is None:
+            from .ui.type_box import TypeBox
+
+            box = TypeBox(self._accent_now())
+            box.send.connect(self._typed)
+            box.setWindowIcon(self._icon())
+            self.type_box = box
+        return self.type_box
+
+    def _beside_her(self) -> list:
+        """What her bubble must not cover: the player and the typing box."""
+        player, box = getattr(self, "player", None), getattr(self, "type_box", None)
+        return [window.geometry() for window in (player, box) if window is not None and window.isVisible()]
+
+    def _box_follow(self) -> None:
+        """She moved, changed size or the player came or went: the typing box goes with her, the bubble steps aside."""
+        box = getattr(self, "type_box", None)
+        if box is not None and box.isVisible():
+            player = getattr(self, "player", None)
+            player = player if player is not None and player.isVisible() else None
+            box.follow(self.avatar.frameGeometry(), self.avatar.below, [player.geometry()] if player is not None else [])
+            self.bubble.reposition(self.bubble.anchor)
+            self.status_line.follow(self.avatar.frameGeometry())
+
+    def _open_box(self, words: str = "") -> None:
+        """A small field by her: what is typed goes to her like a spoken command, her answer comes in her bubble."""
+        box = self._box()
+        if not box.isVisible():
+            box.setWindowFlag(Qt.WindowStaysOnTopHint, bool(self.settings.ui.always_on_top))  # this hides a window
+        box.restyle(self._accent_now())
+        box.set_name(self.assistant.character.display_name)
+        player = self.player if self.player is not None and self.player.isVisible() else None
+        box.open_by(self.avatar.frameGeometry(), self.avatar.below, [player.geometry()] if player is not None else [], words)
+        self.bubble.reposition(self.bubble.anchor)  # her bubble steps aside from it
+        self.status_line.follow(self.avatar.frameGeometry())
+
+    def _toggle_box(self) -> None:
+        """The chat's keys (Ctrl+Alt+C): the typing box up, or away again."""
+        if self.type_box is not None and self.type_box.isVisible():
+            self.type_box.close_box()
+        else:
+            self._open_box()
+
+    def _typed(self, text: str) -> None:
+        self._typed_until = time.monotonic() + self.TYPED_ANSWER_S
+        self._run_phrase(text)
+
+    # ------------------------------------------------------------ the chat (docs/V3_PLAN.md Part B)
+
+    NOTICE_AFTER_MS = 6000  # a notice of her own about the settings, after her waking up and the intro
+
+    def _start_hotkeys(self) -> None:
+        """Her keys (wake.hotkey: listen for a command) and the chat's, (re)started together: at startup and as soon as
+        Settings change either (before 25.12.2026 hers waited for a restart)."""
+        for keys in (self.chat_hotkey, self.hotkey, getattr(self, "dictation_hotkey", None)):
+            if keys is not None:
+                keys.stop()
+        self.hotkey = self.chat_hotkey = self.dictation_hotkey = None
+        self._her_keys = norm(self.settings.wake.hotkey)
+        self.hotkey = Hotkey(self.settings.wake.hotkey)
+        self.hotkey.pressed.connect(self._call)
+        self.hotkey.failed.connect(lambda text: self._on_bubble(text, "error"))
+        self.hotkey.start()
+        self._start_chat_hotkey()
+        self._start_dictation_hotkey()
+
+    def _wanted_keys(self) -> tuple[str, str, str]:
+        s = self.settings
+        return norm(s.wake.hotkey), norm(s.chat.hotkey), norm(s.dictation.hotkey) if s.dictation.enabled else ""
+
+    # ------------------------------------------------------------ dictation (docs/V3_PLAN.md F1)
+
+    def _start_dictation_hotkey(self) -> None:
+        """Dictation's own keys (dictation.hotkey, Ctrl+Alt+D): never hers or the typing box's."""
+        from .ui.hotkey import parse
+
+        spec = self._wanted_keys()[2]
+        self._dictation_keys = spec
+        if not spec or spec in (self._her_keys, getattr(self, "_chat_keys", "")):
+            if spec:
+                log.warning("the dictation hotkey is the same as another of hers: not registered")
+            return
+        parsed = parse(spec)
+        self._dictation_vk = parsed[1] if parsed else 0  # held = a held dictation; let go = it is written
+        self.dictation_hotkey = Hotkey(spec)
+        self.dictation_hotkey.pressed.connect(self._dictation_pressed)
+        self.dictation_hotkey.failed.connect(lambda text: self._on_bubble(text, "error"))
+        self.dictation_hotkey.start()
+
+    def _dictation_pressed(self) -> None:
+        self.dictation.pressed(getattr(self, "_dictation_vk", 0))
+
+    def _dictation_started(self) -> None:
+        self.speaker.stop()  # while she talks the microphone is deaf: her voice would cut holes in the user's words
+        self.avatar.set_state(State.LISTENING)
+        self._dictation_tick.start()
+
+    def _dictation_ended(self) -> None:
+        self._dictation_tick.stop()
+        self.avatar.set_state(self.assistant.state)
+
+    def _on_dictation_status(self, text: str) -> None:
+        """The line under her while dictating; a last word ("Written.", "Cancelled.") stays a moment and goes."""
+        self._dictation_words = text
+        self._show_status()
+        if text and not self.dictation.active and self.dictation.state != "reading":
+            QTimer.singleShot(1800, lambda shown=text: self._on_dictation_status("") if self._dictation_words == shown else None)
+
+    def _free_chat_keys(self, spec: str) -> str:
+        """The chat's default keys held by another program (Ctrl+Alt+Space by the Claude app on the user's laptop, which
+        opened instead of the chat): the first spare that is free, kept in Settings and said once. Keys the user chose
+        stay as they are (she says they are taken)."""
+        if spec not in CHAT_DEFAULTS or not held_elsewhere(spec):
+            return spec
+        spare = next((k for k in CHAT_SPARES if k not in (spec, self._her_keys) and not held_elsewhere(k)), "")
+        if not spare:
+            return spec
+        log.info("chat hotkey %s is held by another program: moved to %s", spec, spare)
+        self.settings.chat.hotkey = spare
+        self.settings.save()
+        words = T(f"{hotkey_label(spec)} занято другой программой, поэтому написать мне теперь можно на {hotkey_label(spare)}. "
+                  "Поменять можно в Настройках → «Голос и микрофон».",
+                  f"{hotkey_label(spec)} is used by another program, so you type to me with {hotkey_label(spare)} now. "
+                  "You can change it in Settings → Voice Setup.")
+        # Later: at startup "Просыпаюсь…" and the intro come right after this and would cover it at once.
+        QTimer.singleShot(self.NOTICE_AFTER_MS, lambda: self._on_bubble(words, "reply"))
+        return spare
+
+    def _start_chat_hotkey(self) -> None:
+        """The typing box's own hotkey (chat.hotkey, Ctrl+Alt+C): never the one that calls her, which would answer first."""
+        if self.chat_hotkey is not None:
+            self.chat_hotkey.stop()
+            self.chat_hotkey = None
+        spec = norm(self.settings.chat.hotkey)
+        if not spec or spec == norm(self.settings.wake.hotkey):
+            self._chat_keys = spec
+            if spec:
+                log.warning("the chat hotkey is the same as hers: not registered")
+            return
+        spec = self._free_chat_keys(spec)
+        self._chat_keys = spec
+        self.chat_hotkey = Hotkey(spec)
+        self.chat_hotkey.pressed.connect(self._toggle_box)
+        self.chat_hotkey.failed.connect(lambda text: self._on_bubble(text, "error"))
+        self.chat_hotkey.start()
+
+    def _chat_window(self):
+        if self.chat_panel is None:
+            from . import capabilities
+            from .ui.chat import ChatPanel
+
+            panel = ChatPanel(self.chat_log,
+                              suggest=lambda typed: capabilities.suggest(typed, custom=self._custom_phrases()),
+                              can_say=self._can_say, name_of=self._drone_name, accent=self._accent_now())
+            panel.send.connect(self._run_phrase)
+            panel.chip.connect(self._on_chip)
+            panel.say_again.connect(self._say_again)
+            panel.pin.connect(lambda message_id, on: self.chat_log.set_pinned(message_id, on))
+            panel.cleared.connect(self.chat_log.clear)
+            panel.talking.connect(self._mouth)
+            panel.attach.connect(self._attach_file)
+            panel.setWindowIcon(self._icon())
+            self.chat_log.on_change = panel.on_change
+            self.chat_panel = panel
+        return self.chat_panel
+
+    def _open_chat(self, words: str = "") -> None:
+        panel = self._chat_window()
+        panel.set_drone(self.assistant.character.display_name, self._accent_now(), self._mood_words())
+        if not panel.isVisible():
+            panel.setWindowFlag(Qt.WindowStaysOnTopHint, bool(self.settings.ui.always_on_top))
+        player = self.player if self.player is not None and self.player.isVisible() else None
+        panel.open_beside(self.avatar.frameGeometry(), player.frameGeometry() if player is not None else None)
+        if words:
+            panel.input.setText(words)
+            panel.input.setCursorPosition(len(words))
+
+    # ------------------------------------------------------------ the Skydive layer (docs/V3_PLAN.md Part C)
+
+    def _status_words(self, state: State) -> str:
+        """C1: what the line under her says. Dictation first, her hands' own words next (paused, a countdown), then the
+        state."""
+        if getattr(self, "_dictation_words", ""):
+            return self._dictation_words
+        if self._hands_words:
+            return self._hands_words
+        a = self.assistant
+        if a._pending_confirm is not None or a._pending_ask is not None:
+            return T("Жду тебя…", "Waiting for you…")
+        if state is State.LISTENING:
+            return T("Слушаю…", "Listening…")
+        if state is State.THINKING:
+            return T("Думаю…", "Thinking…")
+        if state is State.EXECUTING:
+            return a.step_text or T("Делаю…", "Working…")
+        return ""
+
+    def _show_status(self, state: State | None = None) -> None:
+        state = state or self.assistant.state
+        words = self._status_words(state)
+        busy = state in (State.THINKING, State.EXECUTING) or self.assistant.agent_running or bool(self._hands_words)
+        if busy and not self._esc_watch.isActive():
+            self._esc_presses.clear()
+            self._esc_down = True  # an Esc already held (the chat's own) is not a press
+            self._esc_watch.start()
+        if not words or not self.avatar.isVisible():
+            self.status_line.clear()
+            return
+        self.status_line.set_accent(self._accent_now())
+        self.status_line.show_text(words, self.avatar.frameGeometry())
+
+    def _on_hands_status(self, text: str) -> None:
+        self._hands_words = text
+        self._show_status()
+
+    def _on_point(self, rect, label: str, seconds: float) -> None:
+        """C2: the ring around what she is about to press, in her colour."""
+        from .ui.pointer import to_logical
+
+        self.pointer.set_accent(self._accent_now())
+        self.pointer.point_at(to_logical(tuple(rect)), label, seconds)
+
+    def _watch_esc(self) -> None:
+        """C4: Esc twice within a second stops whatever she is doing, in any app; one Esc cancels a countdown. Only
+        watched while she works (GetAsyncKeyState: read, never taken from the app the key was meant for)."""
+        import ctypes
+
+        a = self.assistant
+        hands = getattr(self.registry, "hands", None)
+        busy = a.state in (State.THINKING, State.EXECUTING) or a.agent_running or bool(self._hands_words) \
+            or (hands is not None and (hands.counting or hands.waiting_continue))
+        if not busy:
+            self._esc_watch.stop()
+            return
+        down = bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
+        pressed, self._esc_down = down and not self._esc_down, down
+        if not pressed:
+            return
+        now = time.monotonic()
+        self._esc_presses = [t for t in self._esc_presses if now - t < 1.0] + [now]
+        if hands is not None and hands.counting and hands.abort_countdown():
+            self._esc_presses.clear()
+            return
+        if len(self._esc_presses) >= 2:
+            self._esc_presses.clear()
+            a.halt()
+
+    def _accent_now(self) -> str:
+        from .media.theme import accent_for
+
+        return accent_for(self.assistant.character.id, self.settings.media.nori_accent)
+
+    def _mood_words(self) -> str:
+        reactions = getattr(self.assistant, "reactions", None)
+        try:
+            return reactions.lasting.words(reactions.character_id) if reactions is not None else ""
+        except Exception:  # noqa: BLE001 - a mood is a nicety
+            return ""
+
+    def _drone_name(self, drone_id: str) -> str:
+        from .characters import ROSTER
+
+        found = next((c for c in ROSTER if c.id == drone_id), None)
+        return (found or self.assistant.character).display_name
+
+    def _custom_phrases(self) -> list[str]:
+        try:
+            return [command.phrase for command in self.custom.all()][:50]
+        except Exception:  # noqa: BLE001 - suggestions only
+            return []
+
+    def _can_say(self) -> bool:
+        return io_mode.voice_wanted(self.settings) and not getattr(self.speaker, "off", False) \
+            and not isinstance(self.speaker, SilentSpeaker)
+
+    def _say_again(self, text: str) -> None:
+        if not self.assistant.say_again(text):
+            self._on_bubble(T("Голоса сейчас нет: ответы только текстом.", "No voice right now: answers are text only."), "status")
+
+    def _on_chip(self, chip: dict) -> None:
+        """A reply chip: words go the way typed words go; an action goes through the assistant (permissions apply)."""
+        label = str(chip.get("label", ""))
+        if chip.get("say"):
+            self._run_phrase(str(chip["say"]))
+        elif isinstance(chip.get("call"), dict) and chip["call"].get("tool"):
+            from .commands.outcomes import Call
+
+            call = chip["call"]
+            self.assistant.run_call(Call(str(call["tool"]), dict(call.get("params") or {}), "chip"), shown=label)
+
+    def _on_chat(self, event: dict) -> None:
+        """The assistant's messages for the chat (on the GUI thread): into the history, and her mouth moves with her
+        words when they are not said aloud."""
+        kind = event.get("type")
+        log_ = self.chat_log
+        drone = self.assistant.character.id
+        if kind == "me":
+            log_.me(str(event.get("text", "")), str(event.get("via", "")))
+        elif kind == "me_fix":
+            log_.fix_me(str(event.get("text", "")))
+        elif kind == "her":
+            text = i18n.localize(str(event.get("text", "")), str(event.get("kind", "")))
+            if log_.her(text, str(event.get("kind", "reply")), drone, list(event.get("chips") or []), self._mood_words()) is not None:
+                if self.chat_panel is None or not self.chat_panel.isVisible():
+                    self._mouth(len(text))
+        elif kind == "stream":
+            phase = event.get("phase")
+            if phase == "start":
+                log_.stream_start(drone, self._mood_words())
+            elif phase == "piece":
+                log_.stream_piece(str(event.get("text", "")))
+                if self.chat_panel is None or not self.chat_panel.isVisible():
+                    self._mouth(len(str(event.get("text", ""))))
+            elif phase == "end":
+                log_.stream_end(i18n.localize(str(event.get("text", "")), "reply"))
+            elif phase == "abort":
+                log_.stream_abort()
+        elif kind == "forget":
+            log_.clear()
+
+    def _mouth(self, chars: int) -> None:
+        """Her talking animation driven by her words appearing, when no voice says them (text output, quiet, night text):
+        docs/V3_PLAN.md Part B. With a voice, the sound itself moves her mouth."""
+        if chars <= 0 or self.assistant._voiced():
+            return
+        now = time.monotonic()
+        self._mouth_until = max(self._mouth_until, now + min(1.6, 0.18 + chars * 0.03))
+        if self.avatar.state is not State.SPEAKING:
+            self.avatar.set_state(State.SPEAKING)
+        if not self._mouth_tick.isActive():
+            self._mouth_tick.start()
+
+    def _mouth_step(self) -> None:
+        if time.monotonic() >= self._mouth_until or self.assistant.state is State.SPEAKING:
+            self._mouth_tick.stop()
+            self.avatar.voice_level = 0.0
+            if self.assistant.state is not State.SPEAKING:
+                self.avatar.set_state(self.assistant.state)
+            return
+        if self.avatar.state is not State.SPEAKING:  # her state changed meanwhile: the words are still appearing
+            self.avatar.set_state(State.SPEAKING)
+        self._mouth_phase += 1
+        self.avatar.voice_level = 0.2 + 0.6 * abs(math.sin(self._mouth_phase * 1.3))
+
+    def _attach_file(self, path: str) -> None:
+        """Part D: a file for her to sum up with the local model (dronedesk/attach.py)."""
+        from . import attach
+
+        attach.run(self, path)
 
     def _toggle_sleep(self) -> None:
         if self.assistant.state is State.SLEEPING:
@@ -980,6 +1624,7 @@ class DroneDeskApp:
         self.settings.save()
         utility_motion.configure(mode)
         self.avatar.set_animation(mode)
+        self.avatar.music_intensity = self._dance_strength()
 
     def _set_voice(self, name: str) -> None:
         """The voice engine: XTTS-v2, RVC or plain Piper. Loading a model takes half a minute, so in a thread."""
@@ -999,6 +1644,37 @@ class DroneDeskApp:
                                     "Голос не переключился (причина выше).", "status" if ok else "error")
 
         threading.Thread(target=work, name="dronedesk-voice-switch", daemon=True).start()
+
+    def _apply_tier(self) -> None:
+        """The performance tier was changed in Settings: its voices now, without a restart (a model load can take half a
+        minute, so in a thread). Chatterbox or XTTS that the new tier does not use leave memory."""
+        self.tier = tiers.resolve(self.settings)
+        tiers.apply(self.settings, self.tier)
+        self.settings.save()
+        self._mark_voice(self.settings.voice.backend)
+        label = tiers.label(self.tier)
+        if not hasattr(self.speaker, "use_backend"):
+            return
+
+        def work() -> None:
+            try:
+                self.speaker.use_backend(self.settings.voice.backend)
+                self.speaker.follow_chatterbox()
+            except Exception:  # noqa: BLE001 - the voice keeps what it had
+                log.exception("performance tier switch failed")
+            self.bridge.bubble.emit(T(f"Производительность: {label[0]}.", f"Performance: {label[1]}."), "status")
+
+        threading.Thread(target=work, name="dronedesk-tier-switch", daemon=True).start()
+
+    def _on_slow_reply(self) -> None:
+        """Several live replies in a row were slow to start: a lighter tier is suggested once. It never switches itself."""
+        lower = tiers.lower(self.tier)
+        if self._slow_said or lower is None:
+            return
+        self._slow_said = True
+        name = tiers.label(lower)
+        self._on_bubble(T(f"Голос отвечает медленно на этом компьютере. Можно выбрать «{name[0]}» в Настройках, Производительность.",
+                          f"My voice is slow to start on this PC. You can pick \"{name[1]}\" in Settings, Performance."), "status")
 
     def _mark_voice(self, name: str) -> None:
         for key, action in self.voice_actions.items():
@@ -1029,17 +1705,102 @@ class DroneDeskApp:
     def _show_help(self) -> None:
         self._open_settings("commands")
 
+    def _setup_again(self) -> None:
+        """The welcome setup again (dronedesk/ui/welcome.py), answers filled in: add or change models. What it installs is
+        loaded by a restart (the launcher starts DroneDesk again on exit code RESTART)."""
+        from .ui import welcome
+
+        if welcome.run(self.app, self.settings, again=True):
+            self.quit(restart=True)
+
     def _selfcheck(self) -> None:
         """What is installed and what is not (dronedesk/selfcheck.py); the local AI's state is asked fresh each time."""
         from .selfcheck import run_checks
         from .ui.selfcheck_dialog import SelfCheckDialog
 
-        SelfCheckDialog(lambda: run_checks(self.settings, character=self.assistant.character, ai_status=self.ai.check)).exec()
+        SelfCheckDialog(lambda: run_checks(self.settings, character=self.assistant.character, ai_status=self.ai.check,
+                                           health=self.health), fix=self.fix).exec()
 
     def _toggle_power_saver(self) -> None:
         self.settings.power.saver = self.power_action.isChecked()
         self.settings.save()
         self._check_power()
+
+    # ------------------------------------------------------------- the crash catcher (IDEAS_PLAN item 20)
+
+    def _part_failed(self, part: str, error: str) -> None:
+        """Her voice or her hearing stopped: said once, started again quietly; past health.LIMIT failures in ten minutes
+        she stops trying and points to the readiness check."""
+        decision = self.health.failed(part, error)
+        log.warning("%s failed (%s): %s", part, error, "restarting" if decision.restart else "not restarting")
+        if decision.say:
+            self._on_bubble(decision.say, "error")
+        if decision.restart:
+            self._restart_part(part)
+        elif part == "voice" and hasattr(self.speaker, "hold"):
+            self.speaker.hold(True)  # answers in the bubble only, nothing waits for a voice that keeps failing
+
+    def _restart_part(self, part: str) -> str:
+        """Start a part again (the crash catcher, or the readiness check's Fix button). The words of the result."""
+        if part == "hearing":
+            old, self.listener = self.listener, None
+            self.assistant.listener = None
+            if old is not None:
+                old.shutdown()
+            if io_mode.hears(self.settings) and not self.stt_problem_permanent():
+                self.listener = self._make_listener()
+                self.assistant.listener = self.listener
+                if self.listener is not None:
+                    self._wire_listener(self.listener)
+                    self.listener.start()
+                    return T("Слух перезапущен.", "Hearing restarted.")
+            return T("Слух сейчас не нужен: вы пишете текстом.", "Hearing is not needed now: you type.")
+        speaker = self.speaker
+        if hasattr(speaker, "hold"):
+            speaker.hold(False)
+        if not hasattr(speaker, "unload") or not io_mode.voice_wanted(self.settings):
+            return T("Голос сейчас не нужен: ответы текстом.", "The voice is not needed now: answers are text.")
+
+        def again() -> None:
+            try:
+                speaker.unload()
+                speaker.load()
+                self.bridge.voice_ready.emit()
+            except Exception as error:  # noqa: BLE001 - reported like any other failure of the voice
+                log.exception("the voice did not come back")
+                self.bridge.part_failed.emit("voice", f"{type(error).__name__}: {error}")
+
+        threading.Thread(target=again, name="dronedesk-voice-restart", daemon=True).start()
+        return T("Голос перезапускается: пара секунд.", "The voice is restarting: a couple of seconds.")
+
+    def _watch_parts(self) -> None:
+        """A hearing thread that ended on its own (not shut down, and not reported by its own crash report)."""
+        listener = self.listener
+        alive, stop = getattr(listener, "is_alive", None), getattr(listener, "_stop", None)
+        if listener is None or alive is None or stop is None or getattr(listener, "ident", None) is None:
+            return  # none, a stand-in, or not started yet
+        if not alive() and not stop.is_set():
+            stop.set()  # reported once
+            self._part_failed("hearing", T("поток слуха завершился", "the hearing thread ended"))
+
+    def fix(self, action: str) -> str:
+        """The readiness check's one-click fixes (selfcheck.py, IDEAS_PLAN item 19). The words of the result."""
+        from . import selfcheck
+
+        if action in ("restart_voice", "restart_hearing"):
+            part = action.removeprefix("restart_")
+            self.health.reset(part)
+            return self._restart_part(part)
+        if action == "mic_default":
+            self.settings.stt.input_device = ""
+            self.settings.save()
+            if self.listener is not None:
+                self._restart_part("hearing")  # the new listener opens the default one
+            return T("Теперь слушаю микрофон по умолчанию.", "I use the default microphone now.")
+        if action == "setup":
+            self._setup_again()
+            return ""
+        return selfcheck.run_fix(action, self.settings)
 
     def _rest_voice(self) -> None:
         """On the same half-minute timer: a voice model nobody has needed for a while leaves memory (speech/tts.py), and is
@@ -1148,12 +1909,14 @@ class DroneDeskApp:
         ui = self.settings.ui
         utility_motion.configure(ui.animation)
         self.avatar.set_animation(ui.animation)
+        self.avatar.music_intensity = self._dance_strength()
         if bool(self.avatar.windowFlags() & Qt.WindowStaysOnTopHint) != ui.always_on_top:
             self.avatar.setWindowFlag(Qt.WindowStaysOnTopHint, ui.always_on_top)  # this hides a window
         self.avatar.show()
         self._apply_size()
         self._place_avatar()
         self.bubble.reposition(self.avatar.frameGeometry())
+        self._box_follow()
         if self.player is not None:
             self.player.set_size(self.settings.media.size)
             if self.player.isVisible():
@@ -1170,7 +1933,10 @@ class DroneDeskApp:
             rig=self._rig_of, use=self._switch_drone, preview_voice=self._preview_voice, run=self._run_phrase,
             type=self._type_command, listen=self.assistant.activate, test_mic=self._test_mic, tune=self._calibrate_name,
             place=lambda: Place.of(self.avatar), connectors=self.productivity.connectors, auth=self.productivity.auth,
-            settings=self.settings, save=self.settings.save, google=self._google_account, zone=zone)
+            settings=self.settings, save=self.settings.save, google=self._google_account, zone=zone,
+            registry=self.registry, permissions=self.assistant.permissions, activity=self.assistant.activity,
+            stop_agent=self.assistant.stop_agent, agent_running=lambda: self.assistant.agent_running,
+            custom=self._custom_phrases, phone=self.phone)
 
     def _rig_of(self, character_id: str):
         """The drawing of one drone as it is installed on this computer; None when she has none."""
@@ -1207,8 +1973,9 @@ class DroneDeskApp:
         self._follow_voice(self.assistant.character)
 
     def _run_phrase(self, text: str) -> None:
+        """Typed in the chat, a chip or a button: a request in text (at night with night text on, answered in text)."""
         self.assistant.awake_until = self.assistant.clock() + self.settings.wake.listen_window_s
-        self.assistant.submit(text)
+        self.assistant.submit(text, via="text")
 
     def _test_mic(self, on: bool) -> str:
         """The level of the microphone for the voice page. Meanwhile what is heard is shown and not run (the hearing check,
@@ -1226,6 +1993,30 @@ class DroneDeskApp:
                 self.listener.close_mic()
         return ""
 
+    def _folder_named(self, words: str) -> tuple[str, str] | None:
+        """A folder the user named by one of their own names ("папка проекта"): (path, label) from the command catalog."""
+        target = self.catalog.resolve(words)
+        return (target.value, target.label) if target is not None and target.kind == "folder" else None
+
+    def _action_words(self, tool_id: str) -> str:
+        """An action as she names it in a sentence ("сделать снимок экрана"), in the current language."""
+        from .ui.agent_pages import title_of
+
+        tool = self.registry.get(tool_id)
+        text = title_of(tool) if tool is not None else ""
+        return text[:1].lower() + text[1:]
+
+    def _open_where(self, where: str) -> None:
+        """A window her answer opens (docs/V3_PLAN.md Part F): her memory, the Permissions page, the Activity log."""
+        if where == "memory":
+            self._open_memory()
+        elif where in ("permissions", "agent"):
+            self._open_settings("permissions_page")
+        elif where == "activity":
+            self._open_settings("activity_page")
+        else:
+            log.warning("no window called %r", where)
+
     def _open_settings(self, page: str = "") -> None:
         """The main window: the drones, the settings, the commands, the connections. One at a time; `page` opens it there."""
         if self.window is None or not self.window.isVisible():
@@ -1234,9 +2025,13 @@ class DroneDeskApp:
             except Exception:  # noqa: BLE001
                 mics = []
             voice_status = T("Голос загружен", "Voice loaded") if getattr(self.speaker, "ready", False) else (self.voice_problem or T("Загружается", "Loading"))
-            self.window = SettingsDialog(self.settings, mics, voice_status, self.ai.probe, place=Place.of(self.avatar), hub=self._hub())
+            from .ui.player_spot import Spot
+
+            self.window = SettingsDialog(self.settings, mics, voice_status, self.ai.probe, place=Place.of(self.avatar), hub=self._hub(),
+                                         spot=lambda: Spot.of(self.player))
             self.window.setWindowIcon(self._icon())
             self.window.look_applied.connect(self._apply_look)
+            self.window.applied.connect(lambda window=self.window: self._settings_saved(window))
             self.window.accepted.connect(lambda window=self.window: self._settings_saved(window))
         if page:
             self.window.open_page(getattr(self.window, page))
@@ -1246,7 +2041,15 @@ class DroneDeskApp:
 
     def _settings_saved(self, window: SettingsDialog) -> None:
         language_before = (self.settings.ui.language, self.settings.ui.clock_format)
+        tier_before = self.settings.performance.tier
         window.apply()
+        if self.settings.performance.tier != tier_before:
+            self._apply_tier()
+        self.assistant.activity.enabled = self.settings.agent.activity_log
+        self._apply_io()
+        if (getattr(self, "_her_keys", ""), getattr(self, "_chat_keys", ""), getattr(self, "_dictation_keys", "")) \
+                != self._wanted_keys():
+            self._start_hotkeys()  # at once, all: keys moved from one to another must be let go before they are taken
         self._apply_look()
         self._apply_media_settings()
         try:
@@ -1325,17 +2128,33 @@ class DroneDeskApp:
             self._on_bubble("Открываю страницу входа Google в браузере…", "status")
         threading.Thread(target=work, name="google-account", daemon=True).start()  # the open window notices the change itself
 
-    def quit(self) -> None:
-        log.info("shutting down")
+    def quit(self, restart: bool = False) -> None:
+        log.info("shutting down%s", " to restart" if restart else "")
         if self.window is not None:
             self.window.reject()
         self.power_timer.stop()
         self.tick.stop()
+        self.dictation.cancel()  # nothing half-dictated is written while the program closes
+        self._dictation_tick.stop()
+        self.watches.close()
+        self.phone.close()
         self.assistant.shutdown()
         if self.listener is not None:
             self.listener.shutdown()
         self.speaker.close()
-        self.hotkey.stop()
+        for keys in (self.hotkey, self.chat_hotkey, self.dictation_hotkey):
+            if keys is not None:
+                keys.stop()
+        if self.chat_panel is not None:
+            self.chat_panel.hide()
+        if self.type_box is not None:
+            self.type_box.hide()
+        self._esc_watch.stop()
+        if self.player is not None and getattr(self.player, "moods", None) is not None:
+            self.player.moods.stop()
+        self.status_line.hide()
+        self.pointer.hide()
+        self.chat_log.save()
         self.reminder_card.hide()
         if self.player is not None:
             self.player.close_player()
@@ -1350,7 +2169,7 @@ class DroneDeskApp:
         except Exception:  # noqa: BLE001
             log.exception("closing productivity.db failed")
         self.tray.hide()
-        self.app.quit()
+        self.app.exit(RESTART if restart else 0)
 
 
 def _show_channel() -> str:
@@ -1383,5 +2202,13 @@ def main() -> int:
         ask_running_to_show()  # a second double-click on the shortcut must not look like nothing happened
         return 0
     log.info("%s %s starting (logs in %s)", PRODUCT, __version__, logs)
+    first = Settings.load()
+    if not first.profile.welcome_done:  # a new install: who they are, what this PC can run, only the models they need
+        from .ui import welcome
+
+        try:
+            welcome.run(app, first)
+        except Exception:  # noqa: BLE001 - DroneDesk still starts with what is there; the welcome comes back next time
+            log.exception("the welcome setup failed")
     dronedesk = DroneDeskApp(app)  # noqa: F841 - kept alive for the event loop
     return app.exec()

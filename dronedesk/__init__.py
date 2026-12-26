@@ -1,4 +1,4 @@
-"""DroneDesk 2.0 - локальный русскоязычный голосовой ассистент для Windows."""
+"""DroneDesk 3.0 - локальный русскоязычный голосовой ассистент для Windows."""
 
 import os as _os
 
@@ -9,4 +9,4 @@ import os as _os
 # imported; the voice workers inherit it. A value the user set themselves wins.
 _os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
-__version__ = "2.0.0-rc1"
+__version__ = "3.0.0-beta.1"

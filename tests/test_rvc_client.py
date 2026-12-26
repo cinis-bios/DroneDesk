@@ -130,3 +130,55 @@ def test_rvc_without_its_files_says_what_is_missing(tmp_path):
     with pytest.raises(VoiceError) as error:
         check_voice(config)
     assert "pth" in str(error.value) or "модель" in str(error.value)
+
+
+def test_an_idle_worker_rests_and_the_next_phrase_brings_it_back(worker):
+    """rvc_rest_min (2026-12-24): ~1.8 GB back after a silent while; nothing is lost, the next new phrase restarts it."""
+    client = worker(cache=False)
+    client.start()
+    assert not client.rest(60)  # used just now: not idle
+    assert client.alive
+    client.last_used -= 120
+    assert client.rest(60)
+    assert not client.alive
+    assert not client.rest(60)  # already resting: nothing to do
+    out = client.convert(AUDIO, 16000)  # restarts by itself
+    assert client.alive and np.allclose(out, AUDIO)
+    client.close()
+
+
+def test_a_resting_worker_starts_in_the_background_when_she_is_called(worker):
+    import time
+
+    client = worker(cache=False)
+    client.start_in_background()
+    for _ in range(200):
+        if client.alive:
+            break
+        time.sleep(0.05)
+    assert client.alive
+    client.close()
+
+
+def test_the_speaker_rests_rvc_only_when_silent_and_wakes_it_on_her_name():
+    from types import SimpleNamespace
+
+    from dronedesk.speech.tts import Speaker
+
+    class Quiet(Speaker):
+        busy = False  # not speaking
+
+    calls = []
+    rvc = SimpleNamespace(alive=True, rest=lambda s: calls.append(("rest", s)) or True,
+                          start_in_background=lambda: calls.append(("wake",)))
+    sp = Quiet.__new__(Quiet)
+    sp.config = SimpleNamespace(rvc_rest_min=15, chatterbox_rest_min=0, xtts_rest_min=0)
+    sp._rvc, sp._cbx, sp._xtts, sp._swaps, sp._resting, sp._active_dir = rvc, None, None, 0, False, "folder"
+    sp._cbx_loading = sp._warming = False
+    sp._xtts_wanted = lambda: False
+    sp._cbx_wanted = lambda: False
+    sp.rest()
+    assert ("rest", 900) in calls
+    rvc.alive = False
+    sp.warm_up()
+    assert ("wake",) in calls

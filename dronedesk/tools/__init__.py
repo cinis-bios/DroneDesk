@@ -24,6 +24,7 @@ def build_registry(aliases: AliasStore, screenshot_dir: Path, memory_enabled: bo
         timer_tools.register(registry, timers)
     if knowledge is not None:
         personal.register_knowledge(registry, knowledge)
+        registry.knowledge = knowledge  # type: ignore[attr-defined] - the dated notes of "remembers your day" live there
 
     if productivity is None:
         from ..config import Settings
@@ -64,12 +65,30 @@ def build_registry(aliases: AliasStore, screenshot_dir: Path, memory_enabled: bo
     for connector in bundle.connectors.items.values():
         if connector.name.startswith("google."):
             connector.operations = tuple(t.id for t in registry.all() if t.connector == connector.name)
+    from . import code as code_tools
+
+    code_tools.register(registry, _sandbox_maker(settings), check_path=bundle.files.check, available=_sandbox_available)
     personal.register_google(registry)
     personal.register_clipboard(registry)
     personal.register_windows(registry)
     personal.register_stopwatch(registry)
     office_tools.register(registry, office)
     desktop.register(registry)
+    from ..eyes import Eyes
+    from ..hands import Hands
+    from . import screen
+
+    # Her eyes and hands on the screen (docs/V3_PLAN.md Part C): the application gives the hands its pointer and status
+    # line; the speed is the Agent page's.
+    registry.eyes = Eyes()  # type: ignore[attr-defined]
+    registry.hands = Hands(lambda: getattr(getattr(settings, "agent", None), "speed", "normal"))  # type: ignore[attr-defined]
+    screen.register(registry, registry.eyes, registry.hands)
+    from ..config import data_dir
+    from ..focus import Focus
+    from . import focus_tools
+
+    registry.focus = Focus(data_dir() / "focus.json")  # type: ignore[attr-defined] - "фокус на 50 минут" (IDEAS_PLAN item 5)
+    focus_tools.register(registry, registry.focus)
     telegram.register(registry)
     yandex_music.register(registry)
 
@@ -92,6 +111,32 @@ def build_registry(aliases: AliasStore, screenshot_dir: Path, memory_enabled: bo
     ))
     registry.register(Tool("memory.forget_alias", "Забыть своё название", forget_alias, {"alias": Param(str)}))
     return registry
+
+
+def _sandbox_available() -> str:
+    import os
+
+    from ..i18n import T
+
+    return "" if os.name == "nt" else T("Песочница работает только в Windows.", "The sandbox needs Windows.")
+
+
+def _sandbox_maker(settings):
+    """() -> the one Sandbox, made on first use: its one-time setup (opening two folders to the container) happens only
+    when the agent first runs code, never at start."""
+    made: list = []
+
+    def make():
+        if not made:
+            from ..config import data_dir
+            from ..sandbox import Sandbox
+
+            agent = getattr(settings, "agent", None)
+            made.append(Sandbox(data_dir() / "sandbox", memory_mb=getattr(agent, "sandbox_memory_mb", 512),
+                                cpu_seconds=getattr(agent, "sandbox_cpu_s", 30), wall_seconds=getattr(agent, "sandbox_wall_s", 60)))
+        return made[0]
+
+    return make
 
 
 __all__ = ["Param", "Registry", "Result", "Risk", "Tool", "build_registry"]

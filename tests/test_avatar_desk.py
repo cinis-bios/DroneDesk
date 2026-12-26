@@ -20,7 +20,7 @@ import dronedesk.ui.avatar as module  # noqa: E402
 from dronedesk.assistant import State  # noqa: E402
 from dronedesk.avatar.rig import Rig  # noqa: E402
 from dronedesk.characters import ROSTER  # noqa: E402
-from dronedesk.config import data_dir  # noqa: E402
+from tests.conftest import REAL_DATA  # noqa: E402  (read only: the drones imported on this machine)
 from dronedesk.ui.avatar import Avatar  # noqa: E402
 
 
@@ -147,9 +147,9 @@ def test_asleep_she_breathes_without_leaving_the_window(desk_avatar):
 def installed_drones():
     found = []
     for c in ROSTER:
-        rig = Rig.load(data_dir() / "avatar" / c.avatar) if c.avatar else None
+        rig = Rig.load(REAL_DATA / "avatar" / c.avatar) if c.avatar else None
         if rig is not None and rig.desk is not None:  # imported with the current importer
-            found.append((c, data_dir() / "avatar" / c.avatar))
+            found.append((c, REAL_DATA / "avatar" / c.avatar))
     return found
 
 

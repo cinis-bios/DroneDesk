@@ -89,11 +89,12 @@ class FakeSpeaker:
 
 
 @pytest.fixture
-def dronedesk(tmp_path, monkeypatch):
+def dronedesk(tmp_path, monkeypatch, request):
     monkeypatch.setenv("DRONEDESK_DATA_DIR", str(tmp_path))
     import dronedesk.app as module
 
     monkeypatch.setattr(module, "Hotkey", FakeHotkey)
+    monkeypatch.setattr(module, "held_elsewhere", lambda spec: False)  # never this computer's own hotkeys
     monkeypatch.setattr(module, "Listener", FakeListener)
     monkeypatch.setattr(module, "Speaker", FakeSpeaker)
     monkeypatch.setattr(module, "check_voice", lambda *a, **k: None)
@@ -106,10 +107,15 @@ def dronedesk(tmp_path, monkeypatch):
     settings.ui.character = "uzi"
     settings.media.folders = [str(tmp_path / "Media")]  # never the user's own folders
     settings.media.show_external = False  # nor the Windows media sessions of this computer
+    # @pytest.mark.parametrize("dronedesk", [{"media.enabled": False}], indirect=True): settings of its own
+    for name, value in getattr(request, "param", {}).items():
+        section, field = name.split(".")
+        setattr(getattr(settings, section), field, value)
     settings.save()
     import dronedesk.tools.media as media_tools
 
     monkeypatch.setattr(media_tools, "PLAYER", None)  # restored after the test: no player outlives its app
+    monkeypatch.setattr(media_tools, "HISTORY", None)  # the same for the history of played songs
     app = QApplication.instance() or QApplication([])
     n = module.DroneDeskApp(app)
     yield n
@@ -122,6 +128,11 @@ def dronedesk(tmp_path, monkeypatch):
     n.avatar.hide()
     n.bubble.hide()
     n.tray.hide()
+    n._esc_watch.stop()
+    n.status_line.hide()
+    n.pointer.hide()
+    if n.type_box is not None:
+        n.type_box.hide()
 
 
 def pump(seconds=0.05):

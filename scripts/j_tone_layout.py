@@ -29,6 +29,9 @@ GROUP_TONE.update({  # groups J has and Uzi does not
 })
 for _group in ("about@j", "avatar_switch@j"):  # Uzi's layout has these for Uzi's view of J: J does not have them
     GROUP_TONE.pop(_group, None)
+# Part F (voicelines/v3.py): procedure is cheerful, a breach of it is not
+GROUP_TONE.update({"always_on": BODRAYA, "journal": BODRAYA, "memory_review": BODRAYA, "watch_set": BODRAYA,
+                   "watch_stopped": BODRAYA, "phone_sent": BODRAYA, "rules_locked": GORYACHAYA, "watch_fired": GORYACHAYA})
 
 
 def tone_of_text() -> dict[str, str]:
